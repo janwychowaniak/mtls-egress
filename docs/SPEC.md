@@ -1,9 +1,10 @@
 # mtls-egress — specification
 
-**Round 01**, opened 2026-12-02 from the consumer's order. This file is the
-implementation specification of `v0.1.0`. Rounds between the maintainer, the
-consumer and the owner extend it until the owner gives the go for
-implementation. Every decision carries its status and its round in
+**Round 02** (2026-12-02). Round 01 opened this file from the consumer's
+order; round 02 answered its questions and took in the consumer's comments.
+This file is the implementation specification of `v0.1.0`. Rounds between
+the maintainer, the consumer and the owner extend it until the owner gives
+the go for implementation. Every decision carries its status and its round in
 [§14](#14-decision-record): `[O#]` are the owner's decisions, `[D#]` the
 maintainer's, and `[P#]` and `[W#]` are questions to the consumer and to the
 owner. The file is temporary. After the release, what lasts lives in the
@@ -299,6 +300,10 @@ It prints one line per stage and stops at the first failure:
   well, where the refusal arrives after the handshake.
 - **Stage 3.** It tells a refusal by the proxy's access list (23) apart from a
   failure (24).
+- **In the record of clients.** The command's own connections through the
+  tunnel (stages 1 and 3–5) appear in the record: from `127.0.0.1` when it
+  runs with `exec`, and from the one-off container's address with `--tunnel`.
+  The README says so, and the clients command marks the first (§7.6).
 - **Tools.** openssl and curl (D2).
 
 ### 7.6 The record of clients
@@ -312,13 +317,16 @@ the network's DNS gives for the address now:
 
 ```
 $ docker logs mtls-egress 2>&1 | docker exec -i mtls-egress mtls-egress-clients
+127.0.0.1 3 2026.12.02 09:14:02 2026.12.02 09:14:03 (diagnostics)
 172.18.0.5 1234 2026.12.01 08:00:12 2026.12.02 21:10:28 app1.mtls-egress
 ```
 
 The name is the address's holder today, not necessarily the container that was
-logged. Docker's embedded DNS answers reverse lookups for container addresses.
-Whether Podman's aardvark-dns does is measured in step 3, and the README
-states the result.
+logged. `127.0.0.1` is always the tunnel's own container, that is, the
+diagnostics command run with `exec` (§7.5), and the command marks it
+`(diagnostics)` instead of a name. Docker's embedded DNS answers reverse
+lookups for container addresses. Whether Podman's aardvark-dns does is
+measured in the CI Podman job (step 4), and the README states the result.
 
 ## 8. Hardening and the image's contents
 
@@ -407,8 +415,14 @@ the settings per Engine range:
 
 | Engine | docker-compose 1.25.0 and 1.29.2 | `docker compose` plugin |
 |---|---|---|
-| 26 | P1 | none needed |
+| 26 | measured by the consumer before the tag (P1) | none needed |
 | 29 | `COMPOSE_API_VERSION=1.44` | none needed |
+
+The consumer measures the Engine 26 row in K5, before the tag [P1]: an `up`,
+a change, and a second `up` that recreates the container, with each
+docker-compose version an Engine 26 machine has, with and without
+`COMPOSE_API_VERSION=1.44`. A combination that no Engine 26 machine can run
+stays in the row as "not measured". The Engine 29 row is measured here (T18).
 
 The two traps behind this table:
 - docker-compose 1.25.0 asks for API 1.35 with a 2.4 file, which Engine 26
@@ -439,7 +453,12 @@ What differs [D20]:
 
   The host user can still read the key, and no other account can.
 - **Limits.** Memory and CPU limits need the cgroup controllers delegated to
-  the user's Docker service, through a `Delegate=` drop-in for `user@.service`.
+  the user's Docker service, through a `Delegate=` drop-in for
+  `user@.service`, which takes an administrator. A user checks without one
+  which controllers are delegated:
+  `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`.
+  What the limits of §9 do when a controller is missing is measured in the CI
+  rootless-docker job (step 4), and the README states it.
 - **Reboots.** The daemon is a systemd user service, so surviving a reboot
   needs lingering enabled for the user (`loginctl enable-linger`).
 - **Network and image store.** Traffic leaves through a user-mode network
@@ -449,12 +468,20 @@ What differs [D20]:
 ### 10.3 Rootless Podman
 
 `podman/mtls-egress-podman.sh` [D21] does all of the setup:
-- it creates the network (netavark with aardvark-dns, or CNI with the dnsname
-  plugin, so that clients resolve the tunnel by name);
-- it creates the container with `podman create` and the flags below;
+- it checks lingering first (`loginctl show-user "$USER" --property=Linger`)
+  and enables it only when it is off. When the user has no right to enable it,
+  the script says so and stops before anything else, rather than leave a unit
+  that would not come back after a reboot;
+- it creates the network if it is missing (netavark with aardvark-dns, or CNI
+  with the dnsname plugin, so that clients resolve the tunnel by name);
+- it creates the container with `podman create --replace` and the flags below;
 - it writes a systemd user unit with `podman generate systemd --new` (quadlets
-  start at Podman 4.4) and enables the unit;
-- it enables lingering for the user.
+  start at Podman 4.4), reloads systemd, and enables and restarts the unit.
+
+Running it again is safe, and it is the upgrade path: with a new image tag it
+recreates the container, regenerates the unit and restarts it. Under journald
+the old container's record of clients stays in the journal after the
+container is gone, until journald's limits rotate it out.
 
 The flags:
 - `--network mtls-egress --name mtls-egress`, and no `-p`;
@@ -483,7 +510,7 @@ Constraints the README states:
 - Rootless port forwarding replaces the client's address with an internal
   one. This is another reason for O4.
 - Whether `compose.yaml` also runs under podman-compose 1.0.3 is reported
-  after the CI job (step 3).
+  after the CI Podman job (step 4).
 
 ## 11. CI, release, changelog and README
 
@@ -613,6 +640,11 @@ The tests are written with pytest and drive Docker. They run with
 - **Pinning.** Among stunnel's messages, only the line of O7 is pinned.
 - **Cleanup.** Every container, network and image the tests create carries the
   prefix `mtls-egress-test-`, and the tests remove exactly those.
+- **docker-compose 1.x.** docker-compose 1.25.0 and 1.29.2 run from throwaway
+  containers built from the `docker-compose` packages of Ubuntu 20.04 and
+  22.04, which carry exactly those versions. The Docker socket and the project
+  directory are mounted at the same path as on the host, so that relative
+  paths resolve alike. Nothing is installed on the host [D24].
 
 | # | Test |
 |---|---|
@@ -632,8 +664,8 @@ The tests are written with pytest and drive Docker. They run with
 | T14 | The ceiling of §9 holds with the recipe's limits. |
 | T15 | Each stage and exit code of the diagnostics command. |
 | T16 | The hardening of §8: a read-only root, no capabilities, `no_new_privs`, and writes only to the tmpfs. |
-| T17 | The clients command counts addresses and resolves them. |
-| T18 | `compose.yaml` renders and starts with the Compose versions at hand: the plugin, docker-compose 1.29.2, and 1.25.0 where it runs. |
+| T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. |
+| T18 | `compose.yaml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied. |
 
 The baseline, rootless Docker, rootless Podman and archive checks are CI jobs
 (§11.1).
@@ -647,16 +679,20 @@ Implementation starts on the owner's go, in these steps [D25]:
    T01–T13 and T16.
 2. **Diagnostics and the clients command** (T15, T17), and the ceiling,
    measured and set (T14).
-3. **The recipes:** Compose with its README sections (T18), rootless Docker
-   and rootless Podman, with the reports on podman-compose and aardvark-dns.
+3. **The recipes:** Compose with its README sections (T18), and the rootless
+   Docker and rootless Podman recipes, whose tests run in CI.
 4. **CI and the rest of the release machinery:** the CI and release
    workflows, the archive script, `CHANGELOG.md` and the complete README. On
-   the owner's word comes the push, and CI must be green.
+   the owner's word comes the push, and CI must be green. The rootless jobs
+   report what this machine cannot show: the limits without delegation
+   (§10.2), aardvark-dns and reverse lookups (§7.6), and podman-compose
+   (§10.3).
 5. **The release:**
    - the full tag text is shown to the owner, and the tag follows on the
      owner's word;
    - the release runs, and the owner commits the values read from the
      published image;
+   - an anonymous pull of the published image is checked (W1);
    - the consumer accepts the published image and the archive (K1, K8–K10);
    - this file is removed.
 
@@ -664,10 +700,10 @@ Each step ends with a `reply-NN.md`, and the consumer verifies the state handed
 over: the tests, the classic build and its own checks.
 
 Local verification [D24]: this machine runs rootful Docker 29.1 with the
-`docker compose` plugin 2.40 and docker-compose 1.29. docker-compose 1.25.0 is
-tested here only if it runs as a transient dependency, and nothing is
-installed. Engine 26, rootless Docker and Podman are shown by CI, as far as a
-hosted runner allows, and by the consumer's acceptance.
+`docker compose` plugin 2.40. docker-compose 1.25.0 and 1.29.2 run against it
+from throwaway containers (§12), and nothing is installed. Rootless Docker and
+Podman are shown by CI, as far as a hosted runner allows. Engine 26 and
+Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
 
 ## 14. Decision record
 
@@ -695,7 +731,7 @@ hosted runner allows, and by the consumer's acceptance.
 - **[O11]** Nothing public happens without the owner's word, and
   implementation starts after the owner's go on this specification.
 
-### The maintainer's decisions — open, proposed in round 01
+### The maintainer's decisions — proposed in round 01, agreed in round 02 (no veto)
 
 - **[D1]** This specification lives at `docs/SPEC.md`. It is committed on
   `main` at the end of each round, pushed only on the owner's word, and
@@ -723,8 +759,11 @@ hosted runner allows, and by the consumer's acceptance.
   has no init process (§7.4).
 - **[D14]** The reload command is `mtls-egress-reload` (§6).
 - **[D15]** The diagnostics command is `mtls-egress-diag`, with its stages,
-  lines and codes 21–26, and `--tunnel` for a one-off container (§7.5).
-- **[D16]** The clients command `mtls-egress-clients` is included (§7.6).
+  lines and codes 21–26, and `--tunnel` for a one-off container. The README
+  says that its own connections appear in the record of clients (§7.5;
+  amended in round 02 after comment C2).
+- **[D16]** The clients command `mtls-egress-clients` is included, and it marks
+  `127.0.0.1` as the diagnostics (§7.6; amended in round 02 after C2).
 - **[D17]** The ceiling is about 1000 connections: nofile 2048, pids 1200,
   160 MiB, 1 CPU. Step 2 measures it (§9).
 - **[D18]** Docker logs through `json-file`, 10 MiB × 5. Under Podman,
@@ -732,21 +771,31 @@ hosted runner allows, and by the consumer's acceptance.
 - **[D19]** The Compose file, its variables, `.env.example` and the API
   settings table are those of §10.1.
 - **[D20]** Under rootless Docker, the key gets its group through a one-off
-  container (§10.2).
+  container. The README shows a check of delegation that needs no
+  administrator (§10.2; amended in round 02 after C3).
 - **[D21]** Podman runs through `podman/mtls-egress-podman.sh` and a generated
-  user unit. podman-compose is reported later (§10.3).
+  user unit. The script is safe to run again and is the upgrade path, and it
+  stops when it cannot enable lingering. podman-compose is reported after CI
+  (§10.3; amended in round 02 after C1).
 - **[D22]** CI runs on `ubuntu-24.04` with SHA-pinned actions and the jobs of
   §11.1. The tests use pytest through uv, under the `mtls-egress-test-` prefix
   (§12).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2.
 - **[D24]** What is verified locally, in CI and only by the consumer is set out
-  in §13.
+  in §13. docker-compose 1.x runs here from throwaway containers (§12; amended
+  in round 02 after C4).
 - **[D25]** Implementation follows the steps of §13.
 
-### Questions — open
+### Questions — answered in round 02
 
-- **[P1]** (to the consumer) The API setting for docker-compose 1.x on Engine
-  26: who measures it, and how (§10.1). Asked in `reply-01.md`.
-- **[W1]** (to the owner) The visibility of the GHCR package after the first
-  release. Asked on the owner's channel.
+- **[P1]** (the consumer) The consumer measures the API setting for
+  docker-compose 1.x on Engine 26 in K5, before the tag. A combination that no
+  Engine 26 machine can run stays "not measured", and no CI job installs
+  Engine 26 (§10.1).
+- **[W1]** (the owner) The package is public. The owner changes nothing in
+  GitHub's settings beforehand: the packages of the earlier projects ended
+  public that way. Step 5 checks an anonymous pull right after the release,
+  since the consumer pulls without credentials, through a registry proxy. A
+  package that turns out private goes back to the owner before the consumer's
+  acceptance (§13).
