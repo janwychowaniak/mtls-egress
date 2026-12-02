@@ -1,7 +1,8 @@
 # mtls-egress — specification
 
-**Round 02** (2026-12-02). Round 01 opened this file from the consumer's
-order; round 02 answered its questions and took in the consumer's comments.
+**Round 03** (2026-12-03). Round 01 opened this file from the consumer's
+order; rounds 02 and 03 answered its questions and took in the consumer's
+comments.
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -230,8 +231,12 @@ starts:
 `mtls-egress-health` [D12] is the healthcheck of the image and of the
 recipes. The recipes declare it again, because Podman builds OCI images by
 default and those drop `HEALTHCHECK`. They call the script rather than a
-command line with variables, because Compose 1.x empties a `$VAR` in a
-healthcheck without a word.
+command line with variables, because Compose interpolates a `$VAR` in the
+healthcheck when it reads the file, from the host's environment and `.env`,
+not from the container's. A variable set there replaces the container's value
+without a word. An unset one becomes empty: docker-compose 1.x warns about it
+on `up`, but not on `config` or on commands such as `ps`, `start` and
+`restart`.
 
 It checks three things without opening any connection through the tunnel:
 - A TCP socket listens on the listen port, read from `/proc/net/tcp`. Any
@@ -282,7 +287,7 @@ on demand:
 The tunnel defaults to `127.0.0.1:$MTLS_LISTEN_PORT`. The command sends
 nothing periodically: each run opens a few connections, once [O8].
 
-It prints one line per stage and stops at the first failure:
+It prints one line per stage that runs:
 
 | Stage | What it checks | Line on success | Exit on failure |
 |---|---|---|---|
@@ -292,8 +297,16 @@ It prints one line per stage and stops at the first failure:
 | 4 | the certificate the target presents, without requiring trust in it | `[4/5] example.org presents "CN=example.org" issued by "CN=Example Inspection CA" (not verified)` | 25 |
 | 5 | the target's HTTP status | `[5/5] GET https://example.org/: HTTP 200` | 26 when no HTTP answer comes |
 
-- **Exit codes.** 0 when every stage ran (any HTTP status at stage 5 counts),
-  2 on a usage error. The README documents all of them.
+- **Order.** Stages 1 and 2 are independent: stage 2 runs even when stage 1
+  has failed, since it needs no tunnel. Stages 3–5 run only when 1 and 2 have
+  passed, each after the one before it. With the tunnel down, a run therefore
+  still says whether the upstream leg works with the mounted files.
+- **Exit codes.** The code of the first stage that failed; 0 when every stage
+  ran (any HTTP status at stage 5 counts); 2 on a usage error. The README
+  documents all of them, and its recipe for a tunnel that is down is the
+  one-off container.
+- **The files first.** Stage 2 starts with the file checks of §7.1. A failing
+  one ends the stage with its message and code 22.
 - **Why stage 2 is probed directly.** From a client's side, a name mismatch or
   a foreign CA shows only as a reset right after the connection is accepted.
 - **TLS 1.3.** Stage 2 detects a refused client certificate under TLS 1.3 as
@@ -409,9 +422,9 @@ The file declares:
   on the order of 100 000 connections. Step 3 measures the figure, and the
   README states it.
 
-It runs with docker-compose 1.25.0 on Engine 26, and with docker-compose
-1.29.2 and the `docker compose` plugin on Engine 26 to 29. The README gives
-the settings per Engine range:
+It runs with docker-compose 1.25.0 and 1.29.2 and with the `docker compose`
+plugin, on Engine 26 to 29, with the settings the README gives per Engine
+range:
 
 | Engine | docker-compose 1.25.0 and 1.29.2 | `docker compose` plugin |
 |---|---|---|
@@ -474,14 +487,19 @@ What differs [D20]:
   that would not come back after a reboot;
 - it creates the network if it is missing (netavark with aardvark-dns, or CNI
   with the dnsname plugin, so that clients resolve the tunnel by name);
+- it stops the unit if it runs, so that the unit's container goes with it;
 - it creates the container with `podman create --replace` and the flags below;
-- it writes a systemd user unit with `podman generate systemd --new` (quadlets
-  start at Podman 4.4), reloads systemd, and enables and restarts the unit.
+- it writes a systemd user unit from it with `podman generate systemd --new`
+  (quadlets start at Podman 4.4), reloads systemd, and enables and starts the
+  unit.
 
 Running it again is safe, and it is the upgrade path: with a new image tag it
-recreates the container, regenerates the unit and restarts it. Under journald
-the old container's record of clients stays in the journal after the
-container is gone, until journald's limits rotate it out.
+recreates the container, regenerates the unit and starts it. The order
+matters. Replacing the container while its unit runs would kill the unit's
+container, and systemd would restart it from the old unit, that is, from the
+old image; stopping the unit first rules that out. Under journald the old
+container's record of clients stays in the journal after the container is
+gone, until journald's limits rotate it out.
 
 The flags:
 - `--network mtls-egress --name mtls-egress`, and no `-p`;
@@ -523,17 +541,30 @@ wherever no later step needs the token [D22]. The jobs:
   Dockerfile;
 - **test:** the classic build (`DOCKER_BUILDKIT=0`), then the tests of §12
   against it;
-- **baseline:** each of the image's binaries run directly under QEMU user
-  mode, with an x86-64 v1 CPU model and the image's own root as the library
-  prefix. A control binary that uses POPCNT must stop with SIGILL. Each binary
-  runs directly because a child of an emulated shell runs natively, so
-  emulating the entrypoint alone proves nothing about the programs it starts.
-  The image's own root keeps the host's libraries from mixing in. A hosted
-  runner's own CPU can show none of this;
+- **baseline:** the image's binaries under QEMU user mode, with an x86-64 v1
+  CPU model and the image's own root as the library prefix, doing what a
+  tunnel does:
+  - stunnel itself carries a request to the fake upstream, which runs
+    natively;
+  - `openssl s_client` completes handshakes with the client certificate
+    against the fake upstream, in TLS 1.2 and TLS 1.3;
+  - curl reaches the target through the emulated stunnel;
+  - the openssl commands of the startup checks run on the test files.
+
+  A version print alone would reach little of libssl and libcrypto. A control
+  binary that uses POPCNT must stop with SIGILL. Each binary runs directly
+  because a child of an emulated shell runs natively, so emulating the
+  entrypoint alone proves nothing about the programs it starts. The image's
+  own root keeps the host's libraries from mixing in. A hosted runner's own
+  CPU can show none of this;
 - **rootless-docker** and **rootless-podman:** the recipes of §10.2 and §10.3
-  on the runner, as far as a hosted runner allows. The runner's Podman is
-  newer than 4.3 and hides gaps specific to 4.3, which the consumer's
-  acceptance covers (K6, K12);
+  on the runner, as far as a hosted runner allows. The rootless-podman job
+  runs the Podman script twice, the second time with another image, and
+  checks three things: the running container has the new image, the unit is
+  active, and when the container is removed under the running unit, the unit
+  brings back the new image, not the old one. The runner's Podman is newer
+  than 4.3 and hides gaps specific to 4.3, which the consumer's acceptance
+  covers (K6, K12);
 - **archive:** the release's archive round trip (§11.2) on the image built in
   CI, with no digest on record;
 - **gitleaks:** the secret scan already in the repository stays.
@@ -662,7 +693,7 @@ The tests are written with pytest and drive Docker. They run with
 | T12 | A changed address behind the upstream's name is followed without a restart. The new address is forced to differ, since a recreated container often gets its old address back. |
 | T13 | The key modes of §5 work, and the process runs as 65532:65532. |
 | T14 | The ceiling of §9 holds with the recipe's limits. |
-| T15 | Each stage and exit code of the diagnostics command. |
+| T15 | Each stage and exit code of the diagnostics command, including a run with the tunnel down, where stage 2 still reports the upstream leg. |
 | T16 | The hardening of §8: a read-only root, no capabilities, `no_new_privs`, and writes only to the tmpfs. |
 | T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. |
 | T18 | `compose.yaml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied. |
@@ -760,8 +791,9 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
 - **[D14]** The reload command is `mtls-egress-reload` (§6).
 - **[D15]** The diagnostics command is `mtls-egress-diag`, with its stages,
   lines and codes 21–26, and `--tunnel` for a one-off container. The README
-  says that its own connections appear in the record of clients (§7.5;
-  amended in round 02 after comment C2).
+  says that its own connections appear in the record of clients. Stage 2 runs
+  even when stage 1 fails, and it starts with the file checks (§7.5; amended
+  in round 02 after comment C2, and in round 03 after C5).
 - **[D16]** The clients command `mtls-egress-clients` is included, and it marks
   `127.0.0.1` as the diagnostics (§7.6; amended in round 02 after C2).
 - **[D17]** The ceiling is about 1000 connections: nofile 2048, pids 1200,
@@ -774,12 +806,15 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   container. The README shows a check of delegation that needs no
   administrator (§10.2; amended in round 02 after C3).
 - **[D21]** Podman runs through `podman/mtls-egress-podman.sh` and a generated
-  user unit. The script is safe to run again and is the upgrade path, and it
-  stops when it cannot enable lingering. podman-compose is reported after CI
-  (§10.3; amended in round 02 after C1).
+  user unit. The script is safe to run again and is the upgrade path: it
+  stops the unit before it replaces the container. It stops when it cannot
+  enable lingering. podman-compose is reported after CI (§10.3; amended in
+  round 02 after C1, and in round 03 after C7).
 - **[D22]** CI runs on `ubuntu-24.04` with SHA-pinned actions and the jobs of
-  §11.1. The tests use pytest through uv, under the `mtls-egress-test-` prefix
-  (§12).
+  §11.1. The baseline job runs what a tunnel runs under the v1 model, and the
+  rootless-podman job tests the upgrade path. The tests use pytest through uv,
+  under the `mtls-egress-test-` prefix (§12; amended in round 03 after C6 and
+  C7).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2.
 - **[D24]** What is verified locally, in CI and only by the consumer is set out
