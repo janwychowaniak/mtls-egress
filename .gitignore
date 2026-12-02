@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private keys and key stores. gitleaks scans text only, so a binary key store
+# (PKCS#12, DER) would pass every scanning layer unseen. Certificates stay committable.
+*.key
+*.p12
+*.pfx
