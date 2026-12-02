@@ -1,7 +1,7 @@
 # mtls-egress — specification
 
-**Round 03** (2026-12-03). Round 01 opened this file from the consumer's
-order; rounds 02 and 03 answered its questions and took in the consumer's
+**Round 04** (2026-12-03). Round 01 opened this file from the consumer's
+order; rounds 02 to 04 answered its questions and took in the consumer's
 comments.
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
@@ -485,6 +485,10 @@ What differs [D20]:
   and enables it only when it is off. When the user has no right to enable it,
   the script says so and stops before anything else, rather than leave a unit
   that would not come back after a reboot;
+- it makes sure the image is present: `podman image exists`, and otherwise
+  `podman pull`. When the image cannot be had, because the tag is mistyped or
+  the archive has not been loaded on a host without a registry, the script
+  says so and stops, and a running tunnel stays as it is;
 - it creates the network if it is missing (netavark with aardvark-dns, or CNI
   with the dnsname plugin, so that clients resolve the tunnel by name);
 - it stops the unit if it runs, so that the unit's container goes with it;
@@ -497,9 +501,13 @@ Running it again is safe, and it is the upgrade path: with a new image tag it
 recreates the container, regenerates the unit and starts it. The order
 matters. Replacing the container while its unit runs would kill the unit's
 container, and systemd would restart it from the old unit, that is, from the
-old image; stopping the unit first rules that out. Under journald the old
-container's record of clients stays in the journal after the container is
-gone, until journald's limits rotate it out.
+old image; stopping the unit first rules that out. The script keeps the old
+unit file aside until the new unit has started, that is, until it is active
+and its container is still running 10 seconds later. When a step after the
+stop fails, it puts the old file back, reloads systemd, starts the old unit
+on the old image, which is still in local storage, and says so. Under
+journald the old container's record of clients stays in the journal after
+the container is gone, until journald's limits rotate it out.
 
 The flags:
 - `--network mtls-egress --name mtls-egress`, and no `-p`;
@@ -542,19 +550,24 @@ wherever no later step needs the token [D22]. The jobs:
 - **test:** the classic build (`DOCKER_BUILDKIT=0`), then the tests of §12
   against it;
 - **baseline:** the image's binaries under QEMU user mode, with an x86-64 v1
-  CPU model and the image's own root as the library prefix, doing what a
-  tunnel does:
-  - stunnel itself carries a request to the fake upstream, which runs
-    natively;
-  - `openssl s_client` completes handshakes with the client certificate
-    against the fake upstream, in TLS 1.2 and TLS 1.3;
-  - curl reaches the target through the emulated stunnel;
-  - the openssl commands of the startup checks run on the test files.
+  CPU model and the image's own root as the library prefix, in three layers:
+  - every ELF executable in the image starts. The list is computed from the
+    image's root, so a new package's programs join it without an edit. Only a
+    death by a signal, such as SIGILL, fails; an ordinary exit code passes;
+  - each busybox applet that the scripts use runs once, directly, on test
+    input;
+  - the image does what a tunnel does:
+    - stunnel itself carries a request to the fake upstream, which runs
+      natively;
+    - `openssl s_client` completes handshakes with the client certificate
+      against the fake upstream, in TLS 1.2 and TLS 1.3;
+    - curl reaches the target through the emulated stunnel;
+    - the openssl commands of the startup checks run on the test files.
 
-  A version print alone would reach little of libssl and libcrypto. A control
-  binary that uses POPCNT must stop with SIGILL. Each binary runs directly
-  because a child of an emulated shell runs natively, so emulating the
-  entrypoint alone proves nothing about the programs it starts. The image's
+  A start alone would reach little of libssl and libcrypto, hence the third
+  layer. A control binary that uses POPCNT must stop with SIGILL. Each binary
+  runs directly because a child of an emulated shell runs natively, so
+  emulating a script proves nothing about the programs it starts. The image's
   own root keeps the host's libraries from mixing in. A hosted runner's own
   CPU can show none of this;
 - **rootless-docker** and **rootless-podman:** the recipes of §10.2 and §10.3
@@ -562,9 +575,15 @@ wherever no later step needs the token [D22]. The jobs:
   runs the Podman script twice, the second time with another image, and
   checks three things: the running container has the new image, the unit is
   active, and when the container is removed under the running unit, the unit
-  brings back the new image, not the old one. The runner's Podman is newer
-  than 4.3 and hides gaps specific to 4.3, which the consumer's acceptance
-  covers (K6, K12);
+  brings back the new image, not the old one. Two failed upgrades follow, and
+  after each the unit is active with the image it had:
+  - one to a tag that does not exist, which must end with the script's
+    message before the unit is touched;
+  - one to an image whose container exits at once, which must end with the
+    old unit started again.
+
+  The runner's Podman is newer than 4.3 and hides gaps specific to 4.3, which
+  the consumer's acceptance covers (K6, K12);
 - **archive:** the release's archive round trip (§11.2) on the image built in
   CI, with no digest on record;
 - **gitleaks:** the secret scan already in the repository stays.
@@ -807,14 +826,17 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   administrator (§10.2; amended in round 02 after C3).
 - **[D21]** Podman runs through `podman/mtls-egress-podman.sh` and a generated
   user unit. The script is safe to run again and is the upgrade path: it
-  stops the unit before it replaces the container. It stops when it cannot
-  enable lingering. podman-compose is reported after CI (§10.3; amended in
-  round 02 after C1, and in round 03 after C7).
+  makes sure the new image is present, then stops the unit before it replaces
+  the container, and it starts the old unit again when a later step fails. It
+  stops when it cannot enable lingering. podman-compose is reported after CI
+  (§10.3; amended in round 02 after C1, in round 03 after C7, and in round
+  04 after C10).
 - **[D22]** CI runs on `ubuntu-24.04` with SHA-pinned actions and the jobs of
-  §11.1. The baseline job runs what a tunnel runs under the v1 model, and the
-  rootless-podman job tests the upgrade path. The tests use pytest through uv,
-  under the `mtls-egress-test-` prefix (§12; amended in round 03 after C6 and
-  C7).
+  §11.1. The baseline job starts every binary of the image, runs the busybox
+  applets the scripts use and does a tunnel's work under the v1 model; the
+  rootless-podman job tests the upgrade path and two failed upgrades. The
+  tests use pytest through uv, under the `mtls-egress-test-` prefix (§12;
+  amended in round 03 after C6 and C7, and in round 04 after C10 and C11).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2.
 - **[D24]** What is verified locally, in CI and only by the consumer is set out
