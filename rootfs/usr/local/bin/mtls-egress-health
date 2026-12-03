@@ -1,0 +1,39 @@
+#!/bin/sh
+# The healthcheck (SPEC §7.3): a socket listens on the listen port, the three
+# files are readable, and the client certificate is valid now. It opens no
+# connection through the tunnel: any connection to the listener would make
+# stunnel open a mutual-TLS session to the upstream and log a line of the
+# clients' record. It says nothing about the upstream; mtls-egress-diag does.
+# shellcheck source=rootfs/usr/local/lib/mtls-egress/common.sh
+. /usr/local/lib/mtls-egress/common.sh
+
+unhealthy() {
+    echo "unhealthy: $*"
+    exit 1
+}
+
+load_params
+
+# /proc/net/tcp{,6}: the local address is field 2 (hex address:port), the
+# state field 4, where 0A is LISTEN.
+port=$(printf '%04X' "$MTLS_LISTEN_PORT")
+cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
+    awk -v p=":$port" 'FNR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p { found = 1 }
+                       END { exit !found }' ||
+    unhealthy "no socket listens on port $MTLS_LISTEN_PORT"
+
+for file in "$CA" "$CERT" "$KEY"; do
+    [ -r "$file" ] || unhealthy "$file cannot be read by uid $uid gid $gid $(why_unreadable "$file")"
+done
+
+subject=$(subject_of <"$CERT")
+not_after=$(not_after_of <"$CERT")
+not_before=$(not_before_of <"$CERT")
+[ -n "$not_after" ] || unhealthy "client certificate $CERT does not parse as a PEM certificate"
+now=$(date -u +%s)
+[ "$now" -lt "$(epoch_of "$not_after")" ] ||
+    unhealthy "client certificate \"$(esc "$subject")\" expired on $not_after"
+[ "$now" -ge "$(epoch_of "$not_before")" ] ||
+    unhealthy "client certificate \"$(esc "$subject")\" is not valid before $not_before"
+
+echo "healthy: listening on $MTLS_LISTEN_PORT, client certificate valid until $not_after"

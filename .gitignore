@@ -227,3 +227,7 @@ __marimo__/
 *.key
 *.p12
 *.pfx
+
+# rootfs/ mirrors the image's tree: the Python template's lib/ above must not
+# hide the scripts' shared library.
+!/rootfs/usr/local/lib/

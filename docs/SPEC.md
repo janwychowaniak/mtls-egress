@@ -1,8 +1,9 @@
 # mtls-egress — specification
 
-**Round 04** (2026-12-03). Round 01 opened this file from the consumer's
-order; rounds 02 to 04 answered its questions and took in the consumer's
-comments.
+**Round 04** (2026-12-03), refined in implementation step 1. Round 01
+opened this file from the consumer's order; rounds 02 to 04 answered its
+questions and took in the consumer's comments; step 1 set the exact messages
+of §7.1.
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -183,20 +184,34 @@ code [D9]:
 
 | Code | Failure | Message, after `mtls-egress error: ` |
 |---|---|---|
-| 10 | a required parameter is missing | `MTLS_UPSTREAM_HOST is not set` |
-| 11 | a parameter has an invalid value | `MTLS_LISTEN_PORT is not a port number (1-65535): 84x3` |
-| 12 | the upstream host is not a DNS name | `MTLS_UPSTREAM_HOST is not a DNS name: 203.0.113.10` |
-| 13 | the CA file is missing or unreadable | `CA file /etc/mtls-egress/certs/ca.crt cannot be read by uid 65532` |
-| 14 | the CA file holds no PEM certificate | `CA file /etc/mtls-egress/certs/ca.crt does not parse as a PEM certificate` |
-| 15 | the client certificate is missing, unreadable or does not parse | `client certificate /etc/mtls-egress/certs/client.crt does not parse as a PEM certificate` |
-| 16 | the client certificate has expired or is not valid yet | `client certificate "CN=client1.example.org" expired on 2026-11-30T12:00:00Z` |
-| 17 | the process cannot read the key | `client key /etc/mtls-egress/certs/client.key cannot be read by uid 65532 gid 65532 (owner 0:0, mode 0600)` |
-| 18 | the key is not an unencrypted private key | `client key /etc/mtls-egress/certs/client.key does not parse as an unencrypted private key` |
-| 19 | the key does not match the certificate | `client key /etc/mtls-egress/certs/client.key does not match the client certificate "CN=client1.example.org"` |
+| 10 | a required parameter is missing or empty | `<VAR> is not set`, for `MTLS_UPSTREAM_HOST` and `MTLS_UPSTREAM_PORT` |
+| 11 | a parameter has an invalid value | `<VAR> is not a port number (1-65535): <value>`, for either port, a leading zero included; `MTLS_SERVICE_NAME may hold only letters, digits, ".", "_" and "-", at most 32: <value>`; `<VAR> must be a plain file name: <value>`, for the three file names; `MTLS_CERT_WARN_DAYS is not a whole number of days: <value>`; `MTLS_CERT_WARN_INTERVAL is not a whole number of seconds above 0: <value>` |
+| 12 | the upstream host is not a DNS name | `MTLS_UPSTREAM_HOST is not a DNS name: <value>` |
+| 13 | the CA file is missing or unreadable | `CA file <path> cannot be read by uid <uid> gid <gid> <why>` |
+| 14 | the CA file holds no certificate, or one of its certificates does not parse | `CA file <path> does not parse as a PEM certificate` |
+| 15 | the client certificate is missing, unreadable or does not parse | `client certificate <path> cannot be read by uid <uid> gid <gid> <why>`; `client certificate <path> does not parse as a PEM certificate` |
+| 16 | the client certificate has expired or is not valid yet | `client certificate "<subject>" expired on <not after>`; `client certificate "<subject>" is not valid before <not before>` |
+| 17 | the process cannot read the key | `client key <path> cannot be read by uid <uid> gid <gid> <why>` |
+| 18 | the key is not an unencrypted private key | `client key <path> does not parse as an unencrypted private key` |
+| 19 | the key does not match the certificate | `client key <path> does not match the client certificate "<subject>"` |
+| 20 | `/run/mtls-egress` cannot be written | `cannot write /run/mtls-egress: with a read-only root, mount a tmpfs there` |
+
+In these messages:
+- `<path>` is the file's path in the container, such as
+  `/etc/mtls-egress/certs/ca.crt`;
+- `<uid>` and `<gid>` are the process's own, 65532 and 65532;
+- `<why>` is `(no such file)`, `(owner 0:0, mode 0600)` with the file's owner
+  and mode, or `(directory /etc/mtls-egress/certs cannot be searched)`;
+- dates have the form `2026-11-30T12:00:00Z`, and subjects are in RFC 2253
+  form, with `"` and `\` escaped by `\`.
+
+A DNS name is made of labels of letters, digits and `-`, 1 to 63 long, not
+starting or ending with `-`, at most 253 in all, with a last label that is
+not all digits. IP literals, `_` and a trailing dot fail.
 
 Under a restart policy every attempt prints the same line. Codes 10–12 concern
-parameters and codes 13–19 concern files; the reload command uses the same
-codes.
+parameters, codes 13–19 files and code 20 the writable place. The reload
+command uses the codes of the files.
 
 These checks exist because stunnel alone fails unclearly:
 - it reports `Configuration successful` with an expired client certificate and
@@ -282,7 +297,8 @@ on demand:
 - with `docker exec` or `podman exec` in the tunnel's container;
 - or as a one-off container on the tunnel's network, with the same mounted
   directory and parameters and `--tunnel mtls-egress:8443`, when the tunnel's
-  container itself is down.
+  container itself is down. Given arguments, the image's entrypoint runs them
+  instead of the tunnel, so the command is the one-off container's arguments.
 
 The tunnel defaults to `127.0.0.1:$MTLS_LISTEN_PORT`. The command sends
 nothing periodically: each run opens a few connections, once [O8].
@@ -364,7 +380,15 @@ measured in the CI Podman job (step 4), and the README states the result.
 - **Build.** The Dockerfile builds with BuildKit and with the classic builder
   (`DOCKER_BUILDKIT=0`), and CI uses the classic one. A `.dockerignore` keeps
   keys and local `.env` files out of the build context. `VERSION` is copied
-  into the image, and the start line reads it from there.
+  into the image, and the start line reads it from there. The build takes
+  `--build-arg VERSION="$(cat VERSION)"` and fails without it or with another
+  value, so the label and the start line carry the same version. `REVISION`,
+  the commit, is optional:
+
+  ```
+  DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+    --build-arg REVISION="$(git rev-parse HEAD)" -t mtls-egress:dev .
+  ```
 
 ## 9. The concurrency ceiling
 
@@ -680,16 +704,28 @@ tag, the entry holds placeholders.
 
 ## 12. Tests
 
-The tests are written with pytest and drive Docker. They run with
-`uv run --with pytest`, locally and in CI [D22].
+The tests are written with pytest and drive Docker. They run from the
+repository's root, locally and in CI, against an image built as in §8 [D22]:
 
-- **The fake upstream.** An image built by the tests: a TLS server that
-  requires a client certificate from a generated CA, a `CONNECT` proxy behind
-  it, and a target behind that, with switches for the cases below.
-  Certificates are generated per run and never committed.
+```
+MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography pytest -q tests
+```
+
+- **The fake upstream.** An image the tests build, `mtls-egress-test-upstream:<run>`,
+  on the image's own pinned base. Its parts:
+  - stunnel in server mode, the TLS server that requires a client certificate
+    from a generated CA;
+  - a `CONNECT` proxy in Python behind it;
+  - a target, and the clients, in containers of their own.
+
+  Switches select the cases below. Certificates are generated per run with
+  Python's `cryptography` and never committed. `MTLS_EGRESS_TEST_KEEP=1`
+  builds the image as `mtls-egress-test-upstream:keep` and keeps it between
+  runs.
 - **Pinning.** Among stunnel's messages, only the line of O7 is pinned.
 - **Cleanup.** Every container, network and image the tests create carries the
-  prefix `mtls-egress-test-`, and the tests remove exactly those.
+  prefix `mtls-egress-test-` and the run's identifier, and the tests remove
+  exactly those, so runs side by side on one daemon leave each other alone.
 - **docker-compose 1.x.** docker-compose 1.25.0 and 1.29.2 run from throwaway
   containers built from the `docker-compose` packages of Ubuntu 20.04 and
   22.04, which carry exactly those versions. The Docker socket and the project
@@ -797,9 +833,10 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   is out of scope for 0.1.0.
 - **[D7]** The generated stunnel configuration is that of §3.
 - **[D8]** The OCSP policy is stated in §3.
-- **[D9]** The startup checks, their order, codes 10–19 and messages are those
-  of §7.1. Invalid values (11), a certificate not yet valid (16) and an
-  encrypted key (18) are additions to the order.
+- **[D9]** The startup checks, their order, codes 10–20 and messages are those
+  of §7.1. Invalid values (11), a certificate not yet valid (16), an
+  encrypted key (18) and an unwritable `/run/mtls-egress` (20) are additions
+  to the order (code 20 and the exact messages added in step 1).
 - **[D10]** The image's own log lines use stunnel's timestamp format in UTC,
   as key=value lines (§7.2).
 - **[D11]** Certificates of the CA file are shown and warned about like the
@@ -811,8 +848,10 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
 - **[D15]** The diagnostics command is `mtls-egress-diag`, with its stages,
   lines and codes 21–26, and `--tunnel` for a one-off container. The README
   says that its own connections appear in the record of clients. Stage 2 runs
-  even when stage 1 fails, and it starts with the file checks (§7.5; amended
-  in round 02 after comment C2, and in round 03 after C5).
+  even when stage 1 fails, and it starts with the file checks. The image's
+  entrypoint runs its arguments instead of the tunnel, which is how the
+  one-off container starts the command (§7.5; amended in round 02 after
+  comment C2, in round 03 after C5, and in step 1).
 - **[D16]** The clients command `mtls-egress-clients` is included, and it marks
   `127.0.0.1` as the diagnostics (§7.6; amended in round 02 after C2).
 - **[D17]** The ceiling is about 1000 connections: nofile 2048, pids 1200,
@@ -838,7 +877,8 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   tests use pytest through uv, under the `mtls-egress-test-` prefix (§12;
   amended in round 03 after C6 and C7, and in round 04 after C10 and C11).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
-  sibling, the labels and the archive of §11.2.
+  sibling, the labels and the archive of §11.2. The build requires the
+  `VERSION` build argument (§8; added in step 1).
 - **[D24]** What is verified locally, in CI and only by the consumer is set out
   in §13. docker-compose 1.x runs here from throwaway containers (§12; amended
   in round 02 after C4).

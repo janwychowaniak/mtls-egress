@@ -1,0 +1,14 @@
+#!/bin/sh
+# Rotation (SPEC §6): run once the files in the mounted directory have been
+# replaced. It checks them as they are now (codes 13-19, as at start) and only
+# then sends SIGHUP to stunnel, process 1, which reloads them: new connections
+# use the new certificate, open ones stay up. When a check fails it signals
+# nothing, and stunnel keeps what it has loaded.
+# shellcheck source=rootfs/usr/local/lib/mtls-egress/common.sh
+. /usr/local/lib/mtls-egress/common.sh
+
+load_params
+check_files
+kill -HUP 1 || die 1 "cannot send SIGHUP to process 1"
+say "reload sent cert_subject=\"$(esc "$cert_subject")\" cert_not_after=$cert_not_after" \
+    "cert_days_left=$(days_left "$(epoch_of "$cert_not_after")")"

@@ -1,0 +1,6 @@
+# The build needs only these; everything else, keys and .env files included,
+# stays out of the build context.
+*
+!Dockerfile
+!VERSION
+!rootfs/
