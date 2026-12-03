@@ -34,9 +34,10 @@ usage() {
 }
 
 # read_env FILE: blank lines and lines that start with # are skipped, and the
-# value is everything after the first "=", quotes included. Only MTLS_* names
-# are taken (COMPOSE_* are Compose's own), and a name set in the environment
-# keeps its value.
+# value is everything after the first "=", quotes included. A name with
+# whitespace in it, `export NAME=` among them, stops the script, as it stops
+# docker-compose 1.25.0. Only MTLS_* names are taken (COMPOSE_* are Compose's
+# own), and a name set in the environment keeps its value.
 read_env() {
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line#"${line%%[![:space:]]*}"}
@@ -44,6 +45,7 @@ read_env() {
         case $line in '' | '#'*) continue ;; esac
         case $line in *=*) ;; *) fail "$1: not a NAME=value line: $line" ;; esac
         name=${line%%=*}
+        case $name in *[[:space:]]*) fail "$1: a variable name may not contain whitespace: $name" ;; esac
         case $name in MTLS_*) ;; *) continue ;; esac
         case $name in *[!A-Z0-9_]*) fail "$1: not a variable name: $name" ;; esac
         eval "before=\${$name+set}"
@@ -142,6 +144,8 @@ restore() {
     if [ -f "$kept" ]; then
         mv -f "$kept" "$unit_file" || say "cannot put $kept back as $unit_file"
         systemctl --user daemon-reload || true
+        # The new unit's restarts may have used up systemd's start limit for this name.
+        systemctl --user reset-failed "$unit" >/dev/null 2>&1 || true
         if [ "$was_active" = no ]; then
             say "the previous unit file is back, and its unit stays stopped, as it was"
         elif systemctl --user start "$unit"; then
@@ -190,14 +194,16 @@ for var in MTLS_LISTEN_PORT MTLS_SERVICE_NAME MTLS_CLIENT_CERT MTLS_CLIENT_KEY M
 done
 # keep-id makes the user 65532 in the container, so the key stays the user's
 # own file at 0400. Without --read-only-tmpfs=false, --read-only would add
-# writable tmpfs mounts on /run, /tmp and /var/tmp. The limits need the cgroup
-# controllers delegated to the user; Podman's default of 4096 processes would
-# otherwise count stunnel's threads. An OCI image carries no HEALTHCHECK, so the
-# healthcheck is declared here; Podman runs it through the user's systemd.
+# writable tmpfs mounts on /run, /tmp and /var/tmp. Podman refuses the tmpfs
+# options uid= and gid=; U gives the tmpfs to the container's user, 65532.
+# The limits need the cgroup controllers delegated to the user; Podman's
+# default of 4096 processes would otherwise count stunnel's threads. An OCI
+# image carries no HEALTHCHECK, so the healthcheck is declared here; Podman
+# runs it through the user's systemd.
 podman create --replace --name "$name" --network "$network" \
     --userns=keep-id:uid=65532,gid=65532 \
     --read-only --read-only-tmpfs=false \
-    --tmpfs /run/mtls-egress:size=1m,mode=0700,uid=65532,gid=65532 \
+    --tmpfs /run/mtls-egress:size=1m,mode=0700,U \
     --cap-drop=all --security-opt=no-new-privileges \
     --ulimit nofile=2048:2048 --pids-limit 1200 --memory 256m --cpus 1.0 \
     --health-cmd /usr/local/bin/mtls-egress-health --health-interval 30s --health-timeout 5s \

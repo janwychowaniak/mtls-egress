@@ -172,7 +172,9 @@ The same `docker-compose.yml` runs under rootless Docker, with the
 `podman/mtls-egress-podman.sh` sets the tunnel up under rootless Podman 4.3
 or later, as a systemd user unit. It reads the same variables as
 `docker-compose.yml`, from `.env` in the current directory or from the file
-given as its argument, and a variable set in the environment wins:
+given as its argument, and a variable set in the environment wins. It reads
+the file as docker-compose 1.25.0 does, so a name with whitespace in it, such
+as `export MTLS_LISTEN_PORT=9443`, stops it:
 
 ```bash
 cp .env.example .env    # set MTLS_UPSTREAM_HOST and MTLS_UPSTREAM_PORT
@@ -200,6 +202,10 @@ new `MTLS_IMAGE_TAG` it recreates the container and the unit. The new unit
 counts as started once it is active and its container still runs 10 seconds
 later. When a step after the stop fails, the script puts the old unit back and
 starts it on the image it had.
+
+The unit restarts the container after a crash. After `podman stop` or
+`podman rm -f`, the container stops cleanly and the unit stays stopped:
+`systemctl --user start container-mtls-egress` starts it again.
 
 What differs from Docker:
 

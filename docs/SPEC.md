@@ -6,7 +6,7 @@ questions and took in the consumer's comments; step 1 set the exact messages
 of §7.1 and the way the checks read certificates; step 2 measured the ceiling
 (§9); step 3 named the Compose file after what docker-compose 1.25.0 finds,
 measured the reach of its log (§10.1) and set the Podman script's input
-(§10.3).
+(§10.3), which the first runs on Podman then corrected.
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -550,10 +550,11 @@ What differs [D20]:
 
 `podman/mtls-egress-podman.sh` [D21] does all of the setup. It reads the
 variables of §10.1 from `.env` in the current directory, or from the file
-given as its one argument, the way docker-compose 1.25.0 reads `.env`; it
-takes only the `MTLS_*` names. A variable set in the environment wins, as
-under Compose, and a relative `MTLS_CERT_DIR` starts at the file's directory.
-It runs as the user who owns the tunnel and refuses root.
+given as its one argument, the way docker-compose 1.25.0 reads `.env`: a
+name with whitespace in it, `export NAME=` among them, stops it, as it stops
+1.25.0. It takes only the `MTLS_*` names. A variable set in the environment
+wins, as under Compose, and a relative `MTLS_CERT_DIR` starts at the file's
+directory. It runs as the user who owns the tunnel and refuses root.
 
 Before it touches the running tunnel:
 - it checks that `MTLS_CERT_DIR`, `MTLS_UPSTREAM_HOST` and
@@ -582,14 +583,18 @@ Then:
 
 Running it again is safe, and it is the upgrade path: with a new image tag it
 recreates the container, regenerates the unit and starts it. The order
-matters. Replacing the container while its unit runs would kill the unit's
-container, and systemd would restart it from the old unit, that is, from the
-old image; stopping the unit first rules that out. The script keeps the old
-unit file aside until the new unit has started, that is, until it is active
-and its container is still running 10 seconds later. When a step after the
-stop fails, it puts the old file back, reloads systemd, starts the old unit
-on the old image, which is still in local storage, and says so; an old unit
-that was stopped stays stopped. A first run that fails removes its new unit,
+matters. The generated unit restarts its container only after a failure
+(`Restart=on-failure`): a container that crashes, or that a stop has to kill,
+comes back from the unit's file, and one that stops cleanly leaves the unit
+stopped. Replacing the container under a running unit would therefore either
+bring the old image back or leave the tunnel down; stopping the unit first
+rules both out. The script keeps the old unit file aside until the new unit
+has started, that is, until it is active and the same container still runs
+10 seconds later. When a step after the stop fails, it puts the old file
+back, reloads systemd, clears the unit's failed state, since the new unit's
+restarts may have used up systemd's start limit, starts the old unit on the
+old image, which is still in local storage, and says so; an old unit that was
+stopped stays stopped. A first run that fails removes its new unit,
 so that nothing is left to start at boot. Under journald the old container's
 record of clients stays in the journal after the container is gone, until
 journald's limits rotate it out.
@@ -598,9 +603,14 @@ The flags:
 - `--network mtls-egress --name mtls-egress`, and no `-p`;
 - `--userns=keep-id:uid=65532,gid=65532`: the host user becomes 65532 in the
   container, so the key stays the user's own file at mode 0400;
-- `--read-only --read-only-tmpfs=false`, plus the tmpfs of §8. Without
+- `--read-only --read-only-tmpfs=false`, plus the tmpfs of §8 as
+  `--tmpfs /run/mtls-egress:size=1m,mode=0700,U`. Without
   `--read-only-tmpfs=false`, Podman adds writable tmpfs mounts on `/run`,
-  `/tmp` and `/var/tmp`;
+  `/tmp` and `/var/tmp`. Podman refuses the tmpfs options `uid=` and `gid=`
+  that Docker takes, and without them the tmpfs belongs to the container's
+  root, so that 65532 cannot write it. `U` gives it to the container's user:
+  measured on Podman 4.9.3; 4.3.1 accepts the option, and K6 shows its effect
+  there;
 - `--cap-drop=all --security-opt=no-new-privileges`;
 - the limits of §9: `--ulimit nofile=2048:2048 --pids-limit 1200 --memory
   256m --cpus 1.0`, with the cgroup controllers delegated to the user.
@@ -659,9 +669,11 @@ wherever no later step needs the token [D22]. The jobs:
   on the runner, as far as a hosted runner allows. The rootless-podman job
   runs the Podman script twice, the second time with another image, and
   checks three things: the running container has the new image, the unit is
-  active, and when the container is removed under the running unit, the unit
-  brings back the new image, not the old one. Two failed upgrades follow, and
-  after each the unit is active with the image it had:
+  active, and when the container's process is killed under the running unit
+  (`podman kill`), the unit brings back the new image, not the old one. A
+  removal that stops the container cleanly leaves the unit stopped (§10.3), so
+  it proves nothing here. Two failed upgrades follow, and after each the unit
+  is active with the image it had:
   - one to a tag that does not exist, which must end with the script's
     message before the unit is touched;
   - one to an image whose container exits at once, which must end with the
@@ -861,9 +873,12 @@ over: the tests, the classic build and its own checks.
 
 Local verification [D24]: this machine runs rootful Docker 29.1 with the
 `docker compose` plugin 2.40. docker-compose 1.25.0 and 1.29.2 run against it
-from throwaway containers (§12), and nothing is installed. Rootless Docker and
-Podman are shown by CI, as far as a hosted runner allows. Engine 26 and
-Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
+from throwaway containers (§12), and nothing is installed for them. Rootless
+Podman 4.9.3, from the Ubuntu archive as on the hosted runner, is installed
+here, and the Podman script runs here through the scenarios of the
+rootless-podman job (§11.1). Rootless Docker is shown by CI, as far as a
+hosted runner allows. Engine 26 and Podman 4.3 are shown by the consumer's
+acceptance (P1, K5, K6).
 
 ## 14. Decision record
 
@@ -950,19 +965,22 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   checks them, lingering, the user's systemd, the image and the network before
   it touches the running tunnel. podman-compose is reported after CI (§10.3;
   amended in round 02 after C1, in round 03 after C7, in round 04 after C10,
-  and in step 3).
+  in step 3, and after `query-10`: names with whitespace, the tmpfs's `U`, the
+  restore's failed state).
 - **[D22]** CI runs on `ubuntu-24.04` with SHA-pinned actions and the jobs of
   §11.1. The baseline job starts every binary of the image, runs the busybox
   applets the scripts use and does a tunnel's work under the v1 model; the
   rootless-podman job tests the upgrade path and two failed upgrades. The
   tests use pytest through uv, under the `mtls-egress-test-` prefix (§12;
-  amended in round 03 after C6 and C7, and in round 04 after C10 and C11).
+  amended in round 03 after C6 and C7, in round 04 after C10 and C11, and
+  after `query-10`: the container killed rather than removed).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2. The build requires the
   `VERSION` build argument (§8; added in step 1).
 - **[D24]** What is verified locally, in CI and only by the consumer is set out
-  in §13. docker-compose 1.x runs here from throwaway containers (§12; amended
-  in round 02 after C4).
+  in §13. docker-compose 1.x runs here from throwaway containers, and rootless
+  Podman 4.9.3 runs the Podman script here (§12, §13; amended in round 02 after
+  C4, and after `query-10`).
 - **[D25]** Implementation follows the steps of §13.
 
 ### Questions — answered in round 02
