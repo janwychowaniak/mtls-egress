@@ -1,0 +1,33 @@
+#!/bin/sh
+# The record of clients (SPEC §7.6): reads stunnel's log lines on standard
+# input and prints one line per client address: the count, the first and the
+# last time seen, and the name the network's DNS gives for the address now,
+# which is the address's holder today, not necessarily the container logged.
+# 127.0.0.1 is the tunnel's own container, that is, mtls-egress-diag run with
+# exec, and is marked (diagnostics).
+#
+#   docker logs <name> 2>&1 | docker exec -i <name> mtls-egress-clients
+if [ -t 0 ]; then
+    echo "usage: docker logs <name> 2>&1 | docker exec -i <name> mtls-egress-clients" >&2
+    exit 2
+fi
+
+awk '/ accepted connection from / {
+        stamp = $1 " " $2
+        address = $NF
+        sub(/:[0-9]+$/, "", address)
+        if (!(address in count)) first[address] = stamp
+        count[address]++
+        last[address] = stamp
+     }
+     END { for (a in count) print a, count[a], first[a], last[a] }' |
+    sort -t . -k 1,1n -k 2,2n -k 3,3n -k 4,4n |
+    while read -r address n first_day first_time last_day last_time; do
+        if [ "$address" = 127.0.0.1 ]; then
+            name="(diagnostics)"
+        else
+            name=$(nslookup "$address" 2>/dev/null | sed -n 's/.*name = //p' | head -n 1)
+            name=${name%.}
+        fi
+        echo "$address $n $first_day $first_time $last_day $last_time ${name:--}"
+    done

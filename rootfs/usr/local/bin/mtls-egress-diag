@@ -1,0 +1,123 @@
+#!/bin/sh
+# Diagnostics (SPEC §7.5), run on demand, never periodically:
+#
+#   mtls-egress-diag [--tunnel HOST:PORT] https://TARGET[:PORT][/PATH]
+#
+# One line per stage. Stages 1 and 2 are independent, since stage 2 needs no
+# tunnel; stages 3-5 run only when both passed. The exit code is that of the
+# first stage that failed (21-26), 0 when every stage ran, 2 on a usage error.
+# shellcheck source=rootfs/usr/local/lib/mtls-egress/common.sh
+. /usr/local/lib/mtls-egress/common.sh
+
+usage() {
+    echo "usage: mtls-egress-diag [--tunnel HOST:PORT] https://TARGET[:PORT][/PATH]" >&2
+    exit 2
+}
+
+valid_port() { is_uint "$1" && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
+
+load_params
+tunnel=127.0.0.1:$MTLS_LISTEN_PORT
+if [ "${1:-}" = --tunnel ]; then
+    [ "$#" -ge 2 ] || usage
+    tunnel=$2
+    shift 2
+fi
+[ "$#" -eq 1 ] || usage
+case $1 in https://?*) ;; *) usage ;; esac
+rest=${1#https://}
+hostport=${rest%%/*}
+case $rest in */*) path=/${rest#*/} ;; *) path=/ ;; esac
+case $hostport in
+    *:*) host=${hostport%:*} port=${hostport##*:} ;;
+    *) host=$hostport port=443 ;;
+esac
+tunnel_host=${tunnel%:*}
+tunnel_port=${tunnel##*:}
+if ! { [ -n "$host" ] && valid_port "$port" && [ -n "$tunnel_host" ] && valid_port "$tunnel_port"; }; then
+    usage
+fi
+
+failed=0
+fail() { [ "$failed" -ne 0 ] || failed=$1; }
+
+# --- 1: the tunnel accepts a TCP connection
+if why=$(nc -z -v -w 5 "$tunnel_host" "$tunnel_port" 2>&1 >/dev/null); then
+    echo "[1/5] tunnel $tunnel accepts connections"
+else
+    echo "[1/5] tunnel $tunnel: failed: $(printf '%s' "$why" | sed -n 's/^nc: //p' | head -n 1)"
+    fail 21
+fi
+
+# --- 2: the tunnel's own leg, probed directly with the mounted files
+upstream=$MTLS_UPSTREAM_HOST:$MTLS_UPSTREAM_PORT
+problem=$( (check_params && check_files) 2>&1 >/dev/null)
+if [ -n "$problem" ]; then
+    echo "[2/5] upstream $upstream: failed: ${problem#* mtls-egress error: }"
+    fail 22
+else
+    # Under TLS 1.3 the upstream refuses a client certificate only after the
+    # handshake, so the probe listens a few seconds for an alert before it
+    # takes the certificate as accepted.
+    out=$(timeout 3 openssl s_client -connect "$upstream" -servername "$MTLS_UPSTREAM_HOST" \
+        -verify_hostname "$MTLS_UPSTREAM_HOST" -verify_return_error -CAfile "$CA" \
+        -cert "$CERT" -key "$KEY" -min_protocol TLSv1.2 -nameopt RFC2253 -ign_eof </dev/null 2>&1)
+    protocol=$(printf '%s\n' "$out" | sed -n 's/^New, \(TLSv[0-9.]*\), .*/\1/p' | head -n 1)
+    reason=$(printf '%s\n' "$out" | sed -n 's/.*verify error:num=[0-9]*:\(.*\)/\1/p' | head -n 1)
+    [ -n "$reason" ] || reason=$(printf '%s\n' "$out" | grep -o '[a-z0-9]* alert [a-z ]*' | head -n 1)
+    if [ -n "$protocol" ] && [ -z "$reason" ]; then
+        peer=$(printf '%s\n' "$out" | sed -n 's/^subject=//p' | head -n 1)
+        issuer=$(printf '%s\n' "$out" | sed -n 's/^issuer=//p' | head -n 1)
+        echo "[2/5] upstream $upstream: $protocol, certificate \"$(esc "$peer")\"" \
+            "issued by \"$(esc "$issuer")\", client certificate accepted"
+    else
+        [ -n "$reason" ] || reason=$(printf '%s\n' "$out" |
+            grep -Eio 'connection refused|name does not resolve|no route to host|timed out|unsupported protocol|wrong version number|no protocols available|unexpected eof[a-z ]*' |
+            head -n 1)
+        echo "[2/5] upstream $upstream: failed: ${reason:-handshake failed}"
+        fail 22
+    fi
+fi
+
+[ "$failed" -eq 0 ] || exit "$failed"
+
+# --- 3-5: one request through the tunnel: CONNECT, the target's TLS, HTTP
+out=$(curl --silent --show-error --verbose --insecure --connect-timeout 5 --max-time 20 \
+    --noproxy '' --proxy "http://$tunnel" --proxytunnel --output /dev/null \
+    --write-out '\n@@code=%{http_code}\n@@connect=%{http_connect}\n%{certs}' \
+    "https://$hostport$path" 2>&1)
+error=$(printf '%s\n' "$out" | sed -n 's/^curl: ([0-9]*) //p' | head -n 1)
+status=$(printf '%s\n' "$out" | sed -n 's/^< \(HTTP\/[0-9.]* [0-9][0-9][0-9].*\)$/\1/p' | head -n 1 | tr -d '\r')
+connect=$(printf '%s\n' "$out" | sed -n 's/^@@connect=//p')
+code=$(printf '%s\n' "$out" | sed -n 's/^@@code=//p')
+
+case $connect in
+    2??) echo "[3/5] CONNECT $host:$port: $status" ;;
+    *)
+        if [ -n "$status" ]; then
+            echo "[3/5] CONNECT $host:$port: refused: $status"
+            exit 23
+        fi
+        echo "[3/5] CONNECT $host:$port: failed: ${error:-no answer}"
+        exit 24
+        ;;
+esac
+
+leaf=$(printf '%s\n' "$out" | awk '/-----BEGIN CERTIFICATE-----/ { sub(/^.*-----BEGIN/, "-----BEGIN"); on = 1 }
+                                   on { print }
+                                   /-----END CERTIFICATE-----/ && on { exit }')
+subject=$(printf '%s\n' "$leaf" | subject_of)
+if [ -z "$subject" ]; then
+    echo "[4/5] $host: failed: ${error:-no certificate}"
+    exit 25
+fi
+issuer=$(printf '%s\n' "$leaf" | openssl x509 -noout -issuer -nameopt RFC2253 2>/dev/null | sed 's/^issuer=//')
+echo "[4/5] $host presents \"$(esc "$subject")\" issued by \"$(esc "$issuer")\" (not verified)"
+
+case $code in
+    '' | 000)
+        echo "[5/5] GET https://$hostport$path: failed: ${error:-no answer}"
+        exit 26
+        ;;
+esac
+echo "[5/5] GET https://$hostport$path: HTTP $code"

@@ -32,8 +32,14 @@ PROXY_HOST = "proxy.example.net"
 TARGET = "target.example.org:8080"
 UID = 65532
 CERTS = "/etc/mtls-egress/certs"
+# The recipes' limits (SPEC §9): open files, processes and threads, memory, CPU.
+RECIPE_LIMITS = ["--ulimit", "nofile=2048:2048", "--pids-limit", "1200", "--memory", "256m", "--cpus", "1.0"]
+TARGET_TLS = "target.example.org:8444"
 HARDENING = ["--read-only", "--tmpfs", f"/run/mtls-egress:size=1m,mode=0700,uid={UID},gid={UID}",
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+# The fake upstream's own stunnel derives its client limit from the open-files
+# limit like the tunnel's does; with plenty of files it is never the one that runs out.
+ROOMY = ["--ulimit", "nofile=16384:16384"]
 O7 = re.compile(r"LOG5\[\d+\]: Service \[(?P<service>[^]]+)\] accepted connection from (?P<addr>[0-9.]+:\d+)")
 
 _counter = iter(range(1, 10_000))
@@ -127,6 +133,13 @@ class Pki:
         self.server_other = self.upstream_ca.issue("other.example.net", server=True,
                                                    dns=["other.example.net"])
         self.server_foreign = self.foreign_ca.issue(PROXY_HOST, server=True, dns=[PROXY_HOST])
+        # The target's own certificate, re-signed as an inspecting proxy would.
+        self.inspection_ca = pki.Ca("Example Inspection CA")
+        self.target = self.inspection_ca.issue("target.example.org", server=True,
+                                               dns=["target.example.org"])
+        # A client certificate from a CA the fake proxy does not trust.
+        self.stranger_ca = pki.Ca("Stranger Client CA")
+        self.client_stranger = self.stranger_ca.issue("client1.example.org")
 
 
 @pytest.fixture(scope="session")
@@ -144,18 +157,22 @@ def proxy_pki(certs, tmp_path_factory):
     write_file(d / "client.crt", certs.client.cert_pem)
     write_file(d / "client.key", certs.client.key_pem)
     for name, leaf in (("server", certs.server), ("server-other", certs.server_other),
-                       ("server-foreign", certs.server_foreign)):
+                       ("server-foreign", certs.server_foreign), ("target", certs.target)):
         write_file(d / f"{name}.crt", leaf.cert_pem)
         write_file(d / f"{name}.key", leaf.key_pem)
     return d
 
 
 @pytest.fixture(scope="session")
-def target(upstream_image, network):
+def target(upstream_image, network, proxy_pki):
+    """Plain HTTP on 8080, HTTPS on 8444, and on 8445 TLS that closes without an answer."""
     name = f"{PREFIX}-target"
     docker("run", "-d", "--name", name, "--network", network, "--network-alias", "target.example.org",
-           upstream_image, "python3", "/app/fakeup.py", "target", "--ident", "target")
-    wait_for(lambda: listening(name, 8080), what="the target")
+           *ROOMY, "-v", f"{proxy_pki}:/pki:ro", upstream_image, "python3", "/app/fakeup.py", "target",
+           "--ident", "target", "--tls-listen", "0.0.0.0:8444", "--tls-hangup-listen", "0.0.0.0:8445",
+           "--tls-cert", "/pki/target.crt", "--tls-key", "/pki/target.key")
+    for port in (8080, 8444, 8445):
+        wait_for(lambda: listening(name, port), what=f"the target on {port}")
     return name
 
 
@@ -165,7 +182,7 @@ def target(upstream_image, network):
 def start_proxy(upstream_image, network, proxy_pki, target):
     started = []
 
-    def start(ident="proxy", cert="server", tls_max=None, deny=None, alias=PROXY_HOST):
+    def start(ident="proxy", cert="server", tls_max=None, deny=None, hangup=None, alias=PROXY_HOST):
         name = unique("proxy")
         env = ["-e", f"FAKE_SERVER_CERT={cert}.crt", "-e", f"FAKE_SERVER_KEY={cert}.key",
                "-e", f"FAKE_IDENT={ident}"]
@@ -173,8 +190,10 @@ def start_proxy(upstream_image, network, proxy_pki, target):
             env += ["-e", f"FAKE_TLS_MAX={tls_max}"]
         if deny:
             env += ["-e", f"FAKE_DENY={deny}"]
+        if hangup:
+            env += ["-e", f"FAKE_HANGUP={hangup}"]
         docker("run", "-d", "--name", name, "--network", network, "--network-alias", alias,
-               "-v", f"{proxy_pki}:/pki:ro", *env, upstream_image, "sh", "/app/upstream.sh")
+               *ROOMY, "-v", f"{proxy_pki}:/pki:ro", *env, upstream_image, "sh", "/app/upstream.sh")
         started.append(name)
         wait_for(lambda: listening(name, 8443), what=f"the proxy {name}")
         return name

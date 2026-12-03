@@ -3,7 +3,8 @@
 **Round 04** (2026-12-03), refined in implementation step 1. Round 01
 opened this file from the consumer's order; rounds 02 to 04 answered its
 questions and took in the consumer's comments; step 1 set the exact messages
-of §7.1 and the way the checks read certificates.
+of §7.1 and the way the checks read certificates; step 2 measured the ceiling
+(§9).
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -339,14 +340,27 @@ It prints one line per stage that runs:
 - **Why stage 2 is probed directly.** From a client's side, a name mismatch or
   a foreign CA shows only as a reset right after the connection is accepted.
 - **TLS 1.3.** Stage 2 detects a refused client certificate under TLS 1.3 as
-  well, where the refusal arrives after the handshake.
+  well, where the refusal arrives after the handshake. The probe therefore
+  listens three seconds after the handshake for the upstream's alert, and
+  only then takes the certificate as accepted.
 - **Stage 3.** It tells a refusal by the proxy's access list (23) apart from a
   failure (24).
 - **In the record of clients.** The command's own connections through the
   tunnel (stages 1 and 3–5) appear in the record: from `127.0.0.1` when it
   runs with `exec`, and from the one-off container's address with `--tunnel`.
   The README says so, and the clients command marks the first (§7.6).
-- **Tools.** openssl and curl (D2).
+- **Tools.** busybox's `nc` for stage 1 and openssl for stage 2. Stages 3–5
+  are one request with curl (D2).
+- **Failures.** A stage that fails prints `[N/5] <what>: failed: <reason>`,
+  with the reason as nc, openssl or curl give it. For instance:
+  - `[1/5] tunnel mtls-egress:8443: failed: bad address 'mtls-egress'`;
+  - `[2/5] upstream proxy.example.net:8443: failed: hostname mismatch`;
+  - `[2/5] upstream proxy.example.net:8443: failed: tlsv1 alert unknown ca`.
+
+  A refusal at stage 3 prints `refused:` and the status line instead.
+- **Usage errors.** They print
+  `usage: mtls-egress-diag [--tunnel HOST:PORT] https://TARGET[:PORT][/PATH]`
+  on standard error.
 
 ### 7.6 The record of clients
 
@@ -369,6 +383,10 @@ diagnostics command run with `exec` (§7.5), and the command marks it
 `(diagnostics)` instead of a name. Docker's embedded DNS answers reverse
 lookups for container addresses. Whether Podman's aardvark-dns does is
 measured in the CI Podman job (step 4), and the README states the result.
+
+The lines come sorted by address, and an address the DNS gives no name for
+shows `-`. Run on a terminal, with no record on standard input, the command
+prints its usage and exits 2.
 
 ## 8. Hardening and the image's contents
 
@@ -406,29 +424,29 @@ measured in the CI Podman job (step 4), and the README states the result.
 ## 9. The concurrency ceiling
 
 stunnel serves each connection in a thread of its own. It derives the number
-of clients it accepts from the limit on open files (500 at the common default
-of 1024); when they run out, it stops accepting for a moment and logs it. The
-real ceiling is the lowest of three limits:
+of clients it accepts from the limit on open files: 125/256 of it, which is
+500 at the common default of 1024 and 1000 at 2048. It refuses the next
+connection at once and logs `Connection rejected: too many clients (>=1000)`
+at warning level. The real ceiling is the lowest of three limits:
 - open files;
 - processes and threads;
-- memory, on the order of 100 KiB per open connection.
+- memory: about 137 KiB per open connection, measured on this image.
 
 A memory limit below what the ceiling needs lets the out-of-memory killer take
 everyone's egress down at once. The recipes therefore set all three limits
-together [D17]:
+together [D17], to the values step 2 measured:
 
 | Limit | Value | What it gives |
 |---|---|---|
-| open files (`nofile`, soft = hard) | 2048 | stunnel's own limit, about 1000 clients |
-| processes and threads (`pids`) | 1200 | 1000 connection threads, plus stunnel's own threads and the checks run inside the container |
-| memory | 160 MiB | 1000 connections at about 100 KiB, plus stunnel itself |
+| open files (`nofile`, soft = hard) | 2048 | stunnel's own limit: 1000 clients |
+| processes and threads (`pids`) | 1200 | 1000 connection threads and stunnel's own, 1007 at full load, with room for the checks run inside the container |
+| memory | 256 MiB | 1000 open connections take 137 MiB, and 139 MiB at the peak with a 64 KiB response on each; the limit leaves almost half of itself free |
 | CPU | 1.0 | |
 
-The ceiling is therefore about 1000 concurrent connections. Beyond it stunnel
-waits to accept, and nothing is killed. stunnel does not print its client
-limit at debug level 5, so step 2 measures that limit and the memory per
-connection on this image. The values above follow the measurement before the
-tag, and the README states the ceiling.
+The ceiling is therefore 1000 concurrent connections, and nothing is killed
+beyond it. T14 holds 1000 connections, each carrying a request, and checks
+three things: the next connection is refused, nothing is killed, and memory
+peaks below three quarters of the limit. The README states the ceiling.
 
 ## 10. Run recipes
 
@@ -555,7 +573,7 @@ The flags:
   `/tmp` and `/var/tmp`;
 - `--cap-drop=all --security-opt=no-new-privileges`;
 - the limits of §9: `--ulimit nofile=2048:2048 --pids-limit 1200 --memory
-  160m --cpus 1.0`, with the cgroup controllers delegated to the user.
+  256m --cpus 1.0`, with the cgroup controllers delegated to the user.
   Podman's default of 4096 processes would otherwise count stunnel's
   per-connection threads;
 - the healthcheck of §7.3 through `--health-cmd` and the timing flags. Podman
@@ -728,8 +746,15 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
   on the image's own pinned base. Its parts:
   - stunnel in server mode, the TLS server that requires a client certificate
     from a generated CA;
-  - a `CONNECT` proxy in Python behind it;
-  - a target, and the clients, in containers of their own.
+  - a `CONNECT` proxy in Python behind it, which can also refuse a target
+    with 403 or close without an answer;
+  - a target that speaks HTTP, HTTPS with a certificate from a separate
+    inspection CA, and TLS that closes without an HTTP answer;
+  - the clients, among them one that holds many connections at once (T14).
+
+  The target and the clients run in containers of their own. These
+  containers get plenty of open files, so that the fake upstream's own
+  stunnel is never the limit that T14 meets.
 
   Switches select the cases below. Certificates are generated per run with
   Python's `cryptography` and never committed. `MTLS_EGRESS_TEST_KEEP=1`
@@ -871,8 +896,9 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   comment C2, in round 03 after C5, and in step 1).
 - **[D16]** The clients command `mtls-egress-clients` is included, and it marks
   `127.0.0.1` as the diagnostics (§7.6; amended in round 02 after C2).
-- **[D17]** The ceiling is about 1000 connections: nofile 2048, pids 1200,
-  160 MiB, 1 CPU. Step 2 measures it (§9).
+- **[D17]** The ceiling is 1000 connections: nofile 2048, pids 1200, 256 MiB,
+  1 CPU, as step 2 measured them. The measurement raised the memory from
+  160 MiB, which left too little room (§9).
 - **[D18]** Docker logs through `json-file`, 10 MiB × 5. Under Podman,
   journald's own limits bound the log (§10).
 - **[D19]** The Compose file, its variables, `.env.example` and the API

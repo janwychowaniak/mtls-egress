@@ -6,6 +6,7 @@
 #   FAKE_TLS_MAX                       e.g. TLSv1.1: offer only TLS below 1.2
 #   FAKE_IDENT                         the proxy's name in its log lines
 #   FAKE_DENY                          a host the proxy refuses with 403
+#   FAKE_HANGUP                        a host for which the proxy closes without a word
 set -eu
 conf=/tmp/stunnel-server.conf
 {
@@ -28,6 +29,9 @@ conf=/tmp/stunnel-server.conf
 set -- --ident "${FAKE_IDENT:-proxy}"
 if [ -n "${FAKE_DENY:-}" ]; then
     set -- "$@" --deny "$FAKE_DENY"
+fi
+if [ -n "${FAKE_HANGUP:-}" ]; then
+    set -- "$@" --hangup "$FAKE_HANGUP"
 fi
 python3 /app/fakeup.py proxy --listen 127.0.0.1:3128 "$@" &
 exec stunnel "$conf"
