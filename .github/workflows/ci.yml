@@ -138,14 +138,22 @@ jobs:
         run: MTLS_EGRESS_ROOTLESS_DOCKER=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS -s tests/test_rootless_docker.py
       # Many hosts delegate only memory and pids to their users; this measures
       # what the recipe's limits do there.
+      # A list in a drop-in adds to the unit's own, so the empty assignment
+      # resets it first; and the pass stops when cpu is still delegated, since it
+      # would then measure nothing.
       - name: The recipe without the cpu controller delegated
         run: |
           sudo mkdir -p /etc/systemd/system/user@.service.d
-          printf '[Service]\nDelegate=memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          printf '[Service]\nDelegate=\nDelegate=memory pids\n' |
+            sudo tee /etc/systemd/system/user@.service.d/delegate.conf
           sudo systemctl daemon-reload
           sudo systemctl restart "user@$(id -u).service"
           for _ in $(seq 1 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
-          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+          controllers=$(cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers")
+          echo "controllers: $controllers"
+          case " $controllers " in
+            *" cpu "*) echo "::error::cpu is still delegated, so this pass would measure nothing"; exit 1 ;;
+          esac
           MTLS_EGRESS_ROOTLESS_DOCKER=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS -s -rs tests/test_rootless_docker.py
 
   # The release's archive round trip (SPEC §11.2), with no digest on record.
