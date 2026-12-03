@@ -297,7 +297,10 @@ The second command prints one line per client address: the count, the first
 and the last time seen, and the name the network's DNS gives the address now,
 which is the address's holder today, not necessarily the container that was
 logged. An address without a name shows `-`, and `127.0.0.1`, the diagnostics,
-shows `(diagnostics)`.
+shows `(diagnostics)`. Docker's DNS passes a lookup it cannot answer on to the
+host's resolver, so on a host whose resolver names private addresses, as cloud
+resolvers do (`ip-172-18-0-6.ec2.internal`), an address that no container holds
+shows that name instead of `-`.
 
 The log uses Docker's `json-file` driver, kept in five files of 10 MiB, which
 hold 40 to 50 MiB. Each connection leaves four lines there, about 630 bytes

@@ -395,7 +395,10 @@ with netavark, aardvark-dns answers them too, with the container's name alone:
 measured here and pinned by the rootless-podman job. The README states both.
 
 The lines come sorted by address, and an address the DNS gives no name for
-shows `-`. Run on a terminal, with no record on standard input, the command
+shows `-`. Docker's embedded DNS passes a lookup it cannot answer on to the
+host's resolver, so on a host whose resolver names private addresses, as AWS's
+does (`ip-172-18-0-6.ec2.internal`, measured on a hosted runner), an address
+that no container holds shows that name; the README says so. Run on a terminal, with no record on standard input, the command
 prints its usage and exits 2.
 
 ## 8. Hardening and the image's contents
@@ -872,7 +875,7 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
 | T14 | The ceiling of §9 holds with the recipe's limits. |
 | T15 | Each stage and exit code of the diagnostics command, including a run with the tunnel down, where stage 2 still reports the upstream leg. |
 | T16 | The hardening of §8: a read-only root, no capabilities, `no_new_privs`, and writes only to the tmpfs. |
-| T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. |
+| T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. A gone client's address no longer names it, and an address from a documentation range, which no DNS names, shows `-`. |
 | T18 | `docker-compose.yml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied, each in an operator's directory with `.env` and `./certs`. The container carries what the file declares, a client on the network reaches it by name, and `down` leaves the network. A control without the setting fails where the engine calls for the setting. The recipes name the version of `VERSION`, and `.env.example` shows every variable the file reads. |
 | T19 | The checks agree with stunnel on every form of a CA file: LF, CRLF, several certificates in CRLF, text around the blocks, a plain and a `TRUSTED CERTIFICATE` block, a `TRUSTED CERTIFICATE` alone, no certificate, and a broken block among good ones. The check never accepts a file that stunnel refuses or cannot use. |
 | T20 | Files with CRLF line endings: a start with all three files in CRLF, a reload to a CA file in CRLF, the warning for a client certificate in CRLF, and several CA certificates in CRLF, counted and each warned about. |

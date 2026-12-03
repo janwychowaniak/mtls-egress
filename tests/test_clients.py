@@ -27,7 +27,9 @@ def test_t17_the_clients_command_counts_resolves_and_marks_the_diagnostics(
     # The diagnostics, run with exec: their connections come from 127.0.0.1.
     assert tunnel.exec("mtls-egress-diag", f"https://{TARGET_TLS}/").returncode == 0
 
-    record = docker("exec", "-i", tunnel.name, "mtls-egress-clients", input=logs(tunnel.name))
+    # And an address from a documentation range, which no DNS names (RFC 5737).
+    text = logs(tunnel.name) + "2026.12.03 09:00:00 LOG5[0]: Service [egress] accepted connection from 203.0.113.7:40000\n"
+    record = docker("exec", "-i", tunnel.name, "mtls-egress-clients", input=text)
     rows = {}
     for line in record.stdout.splitlines():
         match = LINE.match(line)
@@ -35,12 +37,15 @@ def test_t17_the_clients_command_counts_resolves_and_marks_the_diagnostics(
         rows[match.group(1)] = match.groups()
     try:
         assert rows[stays_ip][1] == "2" and rows[stays_ip][4] == f"{stays}.{network}", rows
-        assert rows[gone_ip][1] == "1" and rows[gone_ip][4] == "-", rows
+        # The gone client's address no longer names it. Its name is "-" here, or the name the
+        # host's resolver gives a private address, as AWS's does (ip-172-18-0-6.ec2.internal).
+        assert rows[gone_ip][1] == "1" and not rows[gone_ip][4].endswith(f".{network}"), rows
+        assert rows["203.0.113.7"][1:] == ("1", "2026.12.03 09:00:00", "2026.12.03 09:00:00", "-"), rows
         assert int(rows["127.0.0.1"][1]) >= 2 and rows["127.0.0.1"][4] == "(diagnostics)", rows
-        assert set(rows) == {stays_ip, gone_ip, "127.0.0.1"}, rows
+        assert set(rows) == {stays_ip, gone_ip, "127.0.0.1", "203.0.113.7"}, rows
         # Sorted by address, and every count matches the record's lines.
         assert list(rows) == sorted(rows, key=lambda a: tuple(int(x) for x in a.split("."))), rows
-        accepted = re.findall(r"accepted connection from ([0-9.]+):\d+", logs(tunnel.name))
+        accepted = re.findall(r"accepted connection from ([0-9.]+):\d+", text)
         assert {a: str(accepted.count(a)) for a in set(accepted)} == {a: r[1] for a, r in rows.items()}
     finally:
         docker("rm", "-f", stays, check=False)
