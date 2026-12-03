@@ -6,10 +6,12 @@ Run from the repository root, against an image built beforehand:
     MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography pytest -q tests
 
 Every container and network the tests create is named mtls-egress-test-<run>-*,
-and the fake upstream's image is mtls-egress-test-upstream:<run>; the tests remove
-exactly those, so runs side by side on one daemon leave each other alone.
-MTLS_EGRESS_TEST_KEEP=1 builds the fake upstream's image as
-mtls-egress-test-upstream:keep and keeps it.
+the fake upstream's image is mtls-egress-test-upstream:<run>, T18's docker-compose
+1.x images are mtls-egress-test-compose:<version>-<run>, and T18 tags the image
+under test as ghcr.io/janwychowaniak/mtls-egress:mtls-egress-test-<run>; the tests
+remove exactly those, so runs side by side on one daemon leave each other alone.
+MTLS_EGRESS_TEST_KEEP=1 builds the images as mtls-egress-test-upstream:keep and
+mtls-egress-test-compose:<version>-keep and keeps them.
 """
 import os
 import pathlib
@@ -90,7 +92,8 @@ def write_file(path, data, mode=0o644):
 @pytest.fixture(scope="session", autouse=True)
 def cleanup():
     yield
-    names = docker("ps", "-a", "--filter", f"name=^{PREFIX}-", "--format", "{{.Names}}",
+    # Unanchored: docker-compose 1.x renames a container it fails to recreate to <id>_<name>.
+    names = docker("ps", "-a", "--filter", f"name={PREFIX}-", "--format", "{{.Names}}",
                    check=False).stdout.split()
     for name in names:
         docker("rm", "-f", name, check=False)

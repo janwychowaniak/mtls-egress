@@ -1,0 +1,69 @@
+# mtls-egress under Docker Compose (README: "Quick start").
+#
+# A deployment's values come from .env next to this file (see .env.example) or
+# from docker-compose.override.yml, and never come into this repository.
+# Format 2.4 runs with docker-compose 1.25.0 and 1.29.2 and with the
+# `docker compose` plugin, which warns that `version` is obsolete. The file is
+# named so that all three find it, and its override, without -f.
+version: "2.4"
+
+services:
+  mtls-egress:
+    image: ghcr.io/janwychowaniak/mtls-egress:${MTLS_IMAGE_TAG:-0.1.0}
+    container_name: ${MTLS_CONTAINER_NAME:-mtls-egress}
+    restart: unless-stopped
+    # The tunnel's own network only, and no ports: membership of the network
+    # is the list of who may use the tunnel.
+    networks:
+      - mtls-egress
+    # A directory, not single files: a file replaced on the host reaches the
+    # container, and mtls-egress-reload puts it into new connections.
+    volumes:
+      - ${MTLS_CERT_DIR:?set MTLS_CERT_DIR to the directory of the certificates and the key}:/etc/mtls-egress/certs:ro
+    # Passed through; an empty value takes the image's default.
+    environment:
+      MTLS_UPSTREAM_HOST: ${MTLS_UPSTREAM_HOST:-}
+      MTLS_UPSTREAM_PORT: ${MTLS_UPSTREAM_PORT:-}
+      MTLS_LISTEN_PORT: ${MTLS_LISTEN_PORT:-}
+      MTLS_SERVICE_NAME: ${MTLS_SERVICE_NAME:-}
+      MTLS_CLIENT_CERT: ${MTLS_CLIENT_CERT:-}
+      MTLS_CLIENT_KEY: ${MTLS_CLIENT_KEY:-}
+      MTLS_CA_FILE: ${MTLS_CA_FILE:-}
+      MTLS_CERT_WARN_DAYS: ${MTLS_CERT_WARN_DAYS:-}
+      MTLS_CERT_WARN_INTERVAL: ${MTLS_CERT_WARN_INTERVAL:-}
+    read_only: true
+    tmpfs:
+      - /run/mtls-egress:size=1m,mode=0700,uid=65532,gid=65532
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The ceiling: stunnel takes 1000 clients at 2048 open files; the other
+    # limits leave room for them (README: "The ceiling").
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 2048
+    pids_limit: 1200
+    mem_limit: 256m
+    cpus: 1.0
+    # A script, not a command line with variables: Compose would fill those
+    # from the host's environment when it reads this file.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mtls-egress-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # The record of clients lives in this log (README: "The record of clients").
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  mtls-egress:
+    # Created once, outside any Compose project: docker network create mtls-egress
+    external: true
+    name: ${MTLS_NETWORK:-mtls-egress}

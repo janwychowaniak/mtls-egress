@@ -228,6 +228,11 @@ __marimo__/
 *.p12
 *.pfx
 
+# A deployment's own files next to docker-compose.yml: its values never come
+# into this repository (.env is ignored above).
+/certs/
+docker-compose.override.yml
+
 # rootfs/ mirrors the image's tree: the Python template's lib/ above must not
 # hide the scripts' shared library.
 !/rootfs/usr/local/lib/

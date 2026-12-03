@@ -1,10 +1,12 @@
 # mtls-egress — specification
 
-**Round 04** (2026-12-03), refined in implementation step 1. Round 01
+**Round 04** (2026-12-03), refined in implementation steps 1 to 3. Round 01
 opened this file from the consumer's order; rounds 02 to 04 answered its
 questions and took in the consumer's comments; step 1 set the exact messages
 of §7.1 and the way the checks read certificates; step 2 measured the ceiling
-(§9).
+(§9); step 3 named the Compose file after what docker-compose 1.25.0 finds,
+measured the reach of its log (§10.1) and set the Podman script's input
+(§10.3).
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -452,11 +454,16 @@ peaks below three quarters of the limit. The README states the ceiling.
 
 ### 10.1 Docker with Compose
 
-`compose.yaml`, in format 2.4, is the way the README starts the service on
-Docker [D19]. A deployment's values come from `.env`, or from an override file
-next to it, and never come into this repository. `.env.example` shows
-synthetic values without quotes or inline comments, because docker-compose
-1.25.0 reads `.env` literally: everything after the first `=` is the value.
+`docker-compose.yml`, in format 2.4, is the way the README starts the service
+on Docker [D19]. The name is one that docker-compose 1.25.0 finds without
+`-f`: it looks for `docker-compose.yml` and `docker-compose.yaml` only, not
+for `compose.yaml`. All three tools also find the override file
+`docker-compose.override.yml` next to it. A deployment's values come from
+`.env`, or from that override file, and never come into this repository:
+`.gitignore` lists both, and a `certs/` directory next to the file.
+`.env.example` shows synthetic values without quotes or inline comments,
+because docker-compose 1.25.0 reads `.env` literally: everything after the
+first `=` is the value.
 
 The file declares:
 - the external network [O3], named by `MTLS_NETWORK` (default `mtls-egress`);
@@ -464,18 +471,21 @@ The file declares:
 - no `ports:`;
 - the image `ghcr.io/janwychowaniak/mtls-egress`, with its tag from
   `MTLS_IMAGE_TAG` (default the release's version);
-- the directory from `MTLS_CERT_DIR` (required), mounted read-only at
-  `/etc/mtls-egress/certs`;
-- the parameters of §4, passed through;
+- the directory from `MTLS_CERT_DIR`, mounted read-only at
+  `/etc/mtls-egress/certs`. It is required: `${MTLS_CERT_DIR:?…}` stops each
+  tool with a message when it is not set;
+- the parameters of §4, passed through as `${VAR:-}`. An empty value takes the
+  image's default, and the image's own checks judge the values (§7.1);
 - `read_only`, the tmpfs of §8, `cap_drop: [ALL]` and
   `security_opt: [no-new-privileges:true]`;
 - the limits of §9: `ulimits.nofile`, `pids_limit`, `mem_limit` and `cpus`;
 - the healthcheck of §7.3, as `["CMD", "/usr/local/bin/mtls-egress-health"]`;
 - `restart: unless-stopped`;
 - the `json-file` log driver with `max-size: 10m` and `max-file: 5` [D18].
-  At about four lines per connection, the record of clients then reaches back
-  on the order of 100 000 connections. Step 3 measures the figure, and the
-  README states it.
+  Measured on this image, each connection leaves four lines there, 633 bytes
+  with the default service name. The five files hold 40 to 50 MiB, so the
+  record of clients reaches back about 66 000 to 83 000 connections, which
+  the README states.
 
 It runs with docker-compose 1.25.0 and 1.29.2 and with the `docker compose`
 plugin, on Engine 26 to 29, with the settings the README gives per Engine
@@ -490,7 +500,10 @@ The consumer measures the Engine 26 row in K5, before the tag [P1]: an `up`,
 a change, and a second `up` that recreates the container, with each
 docker-compose version an Engine 26 machine has, with and without
 `COMPOSE_API_VERSION=1.44`. A combination that no Engine 26 machine can run
-stays in the row as "not measured". The Engine 29 row is measured here (T18).
+stays in the row as "not measured". The Engine 29 row is measured here (T18),
+with a control: without the setting, Engine 29 refuses docker-compose 1.25.0,
+and docker-compose 1.29.2 fails to recreate the container. The setting goes
+into `.env` or the environment, and docker-compose 1.x reads it from both.
 
 The two traps behind this table:
 - docker-compose 1.25.0 asks for API 1.35 with a 2.4 file, which Engine 26
@@ -535,22 +548,37 @@ What differs [D20]:
 
 ### 10.3 Rootless Podman
 
-`podman/mtls-egress-podman.sh` [D21] does all of the setup:
-- it checks lingering first (`loginctl show-user "$USER" --property=Linger`)
-  and enables it only when it is off. When the user has no right to enable it,
-  the script says so and stops before anything else, rather than leave a unit
-  that would not come back after a reboot;
+`podman/mtls-egress-podman.sh` [D21] does all of the setup. It reads the
+variables of §10.1 from `.env` in the current directory, or from the file
+given as its one argument, the way docker-compose 1.25.0 reads `.env`; it
+takes only the `MTLS_*` names. A variable set in the environment wins, as
+under Compose, and a relative `MTLS_CERT_DIR` starts at the file's directory.
+It runs as the user who owns the tunnel and refuses root.
+
+Before it touches the running tunnel:
+- it checks that `MTLS_CERT_DIR`, `MTLS_UPSTREAM_HOST` and
+  `MTLS_UPSTREAM_PORT` are set and that the directory exists. The image's own
+  checks judge the values;
+- it checks lingering (`loginctl show-user "$USER" --property=Linger`) and
+  enables it only when it is off. When the user has no right to enable it,
+  the script says so and stops, rather than leave a unit that would not come
+  back after a reboot;
+- it reaches the user's systemd, with `XDG_RUNTIME_DIR` set to
+  `/run/user/<uid>` when the environment has none, as under `sudo -u` or `su`;
 - it makes sure the image is present: `podman image exists`, and otherwise
   `podman pull`. When the image cannot be had, because the tag is mistyped or
   the archive has not been loaded on a host without a registry, the script
-  says so and stops, and a running tunnel stays as it is;
-- it creates the network if it is missing (netavark with aardvark-dns, or CNI
-  with the dnsname plugin, so that clients resolve the tunnel by name);
+  says so and stops;
+- it creates the network if it is missing, and stops when the network
+  resolves no container names (netavark needs aardvark-dns, CNI the dnsname
+  plugin), since clients resolve the tunnel by name.
+
+Then:
 - it stops the unit if it runs, so that the unit's container goes with it;
 - it creates the container with `podman create --replace` and the flags below;
-- it writes a systemd user unit from it with `podman generate systemd --new`
-  (quadlets start at Podman 4.4), reloads systemd, and enables and starts the
-  unit.
+- it writes a systemd user unit from it with
+  `podman generate systemd --new --name` (quadlets start at Podman 4.4),
+  reloads systemd, and enables and starts the unit.
 
 Running it again is safe, and it is the upgrade path: with a new image tag it
 recreates the container, regenerates the unit and starts it. The order
@@ -560,9 +588,11 @@ old image; stopping the unit first rules that out. The script keeps the old
 unit file aside until the new unit has started, that is, until it is active
 and its container is still running 10 seconds later. When a step after the
 stop fails, it puts the old file back, reloads systemd, starts the old unit
-on the old image, which is still in local storage, and says so. Under
-journald the old container's record of clients stays in the journal after
-the container is gone, until journald's limits rotate it out.
+on the old image, which is still in local storage, and says so; an old unit
+that was stopped stays stopped. A first run that fails removes its new unit,
+so that nothing is left to start at boot. Under journald the old container's
+record of clients stays in the journal after the container is gone, until
+journald's limits rotate it out.
 
 The flags:
 - `--network mtls-egress --name mtls-egress`, and no `-p`;
@@ -576,9 +606,9 @@ The flags:
   256m --cpus 1.0`, with the cgroup controllers delegated to the user.
   Podman's default of 4096 processes would otherwise count stunnel's
   per-connection threads;
-- the healthcheck of §7.3 through `--health-cmd` and the timing flags. Podman
-  runs healthchecks through systemd timers, which need the user's systemd
-  session;
+- the healthcheck of §7.3 through `--health-cmd /usr/local/bin/mtls-egress-health`
+  and the timing flags. Podman runs healthchecks through systemd timers, which
+  need the user's systemd session;
 - the log driver: journald where systemd runs, bounded by journald's own
   limits (`SystemMaxUse=`, `RuntimeMaxUse=`). Only `k8s-file` takes a size for
   rotation. The README says how the log is bounded.
@@ -590,8 +620,8 @@ Constraints the README states:
   that Docker (§10.1).
 - Rootless port forwarding replaces the client's address with an internal
   one. This is another reason for O4.
-- Whether `compose.yaml` also runs under podman-compose 1.0.3 is reported
-  after the CI Podman job (step 4).
+- Whether `docker-compose.yml` also runs under podman-compose 1.0.3 is
+  reported after the CI Podman job (step 4).
 
 ## 11. CI, release, changelog and README
 
@@ -766,9 +796,13 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
   exactly those, so runs side by side on one daemon leave each other alone.
 - **docker-compose 1.x.** docker-compose 1.25.0 and 1.29.2 run from throwaway
   containers built from the `docker-compose` packages of Ubuntu 20.04 and
-  22.04, which carry exactly those versions. The Docker socket and the project
-  directory are mounted at the same path as on the host, so that relative
-  paths resolve alike. Nothing is installed on the host [D24].
+  22.04, which carry exactly those versions: `tests/compose_v1/`, built as
+  `mtls-egress-test-compose:<version>-<run>` on the Ubuntu images pinned by
+  digest. The Docker socket and the project directory are mounted at the same
+  path as on the host, so that relative paths resolve alike. Nothing is
+  installed on the host [D24]. For the file's `image:`, the image under test
+  is tagged `ghcr.io/janwychowaniak/mtls-egress:mtls-egress-test-<run>`, and
+  the tests remove that tag.
 
 | # | Test |
 |---|---|
@@ -789,7 +823,7 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
 | T15 | Each stage and exit code of the diagnostics command, including a run with the tunnel down, where stage 2 still reports the upstream leg. |
 | T16 | The hardening of §8: a read-only root, no capabilities, `no_new_privs`, and writes only to the tmpfs. |
 | T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. |
-| T18 | `compose.yaml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied. |
+| T18 | `docker-compose.yml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied, each in an operator's directory with `.env` and `./certs`. The container carries what the file declares, a client on the network reaches it by name, and `down` leaves the network. A control without the setting fails where the engine calls for the setting. The recipes name the version of `VERSION`, and `.env.example` shows every variable the file reads. |
 | T19 | The checks agree with stunnel on every form of a CA file: LF, CRLF, several certificates in CRLF, text around the blocks, a plain and a `TRUSTED CERTIFICATE` block, a `TRUSTED CERTIFICATE` alone, no certificate, and a broken block among good ones. The check never accepts a file that stunnel refuses or cannot use. |
 | T20 | Files with CRLF line endings: a start with all three files in CRLF, a reload to a CA file in CRLF, the warning for a client certificate in CRLF, and several CA certificates in CRLF, counted and each warned about. |
 
@@ -899,10 +933,12 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
 - **[D17]** The ceiling is 1000 connections: nofile 2048, pids 1200, 256 MiB,
   1 CPU, as step 2 measured them. The measurement raised the memory from
   160 MiB, which left too little room (§9).
-- **[D18]** Docker logs through `json-file`, 10 MiB × 5. Under Podman,
-  journald's own limits bound the log (§10).
-- **[D19]** The Compose file, its variables, `.env.example` and the API
-  settings table are those of §10.1.
+- **[D18]** Docker logs through `json-file`, 10 MiB × 5, which reaches back
+  about 66 000 to 83 000 connections. Under Podman, journald's own limits
+  bound the log (§10; the reach measured in step 3).
+- **[D19]** The Compose file `docker-compose.yml`, its variables,
+  `.env.example` and the API settings table are those of §10.1 (the name,
+  first `compose.yaml`, and the passing of the parameters amended in step 3).
 - **[D20]** Under rootless Docker, the key gets its group through a one-off
   container. The README shows a check of delegation that needs no
   administrator (§10.2; amended in round 02 after C3).
@@ -910,9 +946,11 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
   user unit. The script is safe to run again and is the upgrade path: it
   makes sure the new image is present, then stops the unit before it replaces
   the container, and it starts the old unit again when a later step fails. It
-  stops when it cannot enable lingering. podman-compose is reported after CI
-  (§10.3; amended in round 02 after C1, in round 03 after C7, and in round
-  04 after C10).
+  stops when it cannot enable lingering. It reads the variables of §10.1, and
+  checks them, lingering, the user's systemd, the image and the network before
+  it touches the running tunnel. podman-compose is reported after CI (§10.3;
+  amended in round 02 after C1, in round 03 after C7, in round 04 after C10,
+  and in step 3).
 - **[D22]** CI runs on `ubuntu-24.04` with SHA-pinned actions and the jobs of
   §11.1. The baseline job starts every binary of the image, runs the busybox
   applets the scripts use and does a tunnel's work under the v1 model; the
