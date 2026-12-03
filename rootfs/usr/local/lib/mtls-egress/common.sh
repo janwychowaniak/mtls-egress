@@ -117,15 +117,31 @@ why_unreadable() {
     fi
 }
 
-# nth_cert FILE N: the Nth PEM certificate block of FILE.
-nth_cert() {
-    awk -v n="$2" -v begin="$BEGIN_CERT" '
-        $0 == begin { i++ }
-        i == n { print }
-        i == n && /^-----END CERTIFICATE-----/ { exit }' "$1"
+# all_certs FILE: every certificate of FILE as OpenSSL reads it, one
+# normalised PEM block each. It is the reading stunnel uses for its CA file,
+# with CRLF line endings, text around the blocks and TRUSTED CERTIFICATE blocks
+# accepted, so the checks follow it rather than a parser of their own. It
+# prints nothing when OpenSSL cannot read the file or one of its certificates.
+all_certs() {
+    openssl crl2pkcs7 -nocrl -certfile "$1" 2>/dev/null | openssl pkcs7 -print_certs 2>/dev/null
 }
 
-cert_count() { grep -c -- "$BEGIN_CERT" "$1" 2>/dev/null || true; }
+# nth_cert FILE N: the Nth certificate of FILE, as all_certs reads it.
+nth_cert() {
+    all_certs "$1" | awk -v n="$2" -v begin="$BEGIN_CERT" '
+        $0 == begin { i++ }
+        i == n { print }
+        i == n && $0 == "-----END CERTIFICATE-----" { exit }'
+}
+
+# cert_count FILE: how many certificates all_certs reads in FILE.
+cert_count() { all_certs "$1" | grep -cx -- "$BEGIN_CERT" || true; }
+
+# plain_blocks FILE: how many blocks of FILE begin with a plain CERTIFICATE line,
+# CRLF tolerated. stunnel also reads its CA file as the list of CA names, which
+# takes only such blocks: a TRUSTED CERTIFICATE alone leaves it with "No trusted
+# certificates found", although OpenSSL reads the block.
+plain_blocks() { awk -v begin="$BEGIN_CERT" '{ sub(/\r$/, "") } $0 == begin { n++ } END { print n + 0 }' "$1"; }
 
 # The details of one certificate, read from standard input.
 subject_of() { openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject=//'; }
@@ -152,12 +168,8 @@ check_files() {
     [ -r "$CA" ] || die 13 "CA file $CA cannot be read by uid $uid gid $gid $(why_unreadable "$CA")"
     ca_count=$(cert_count "$CA")
     [ "${ca_count:-0}" -gt 0 ] || die 14 "CA file $CA does not parse as a PEM certificate"
-    i=1
-    while [ "$i" -le "$ca_count" ]; do
-        nth_cert "$CA" "$i" | openssl x509 -noout 2>/dev/null ||
-            die 14 "CA file $CA does not parse as a PEM certificate"
-        i=$((i + 1))
-    done
+    [ "$(plain_blocks "$CA")" -gt 0 ] ||
+        die 14 "CA file $CA holds no plain CERTIFICATE block (stunnel does not load a TRUSTED CERTIFICATE alone)"
 
     [ -r "$CERT" ] ||
         die 15 "client certificate $CERT cannot be read by uid $uid gid $gid $(why_unreadable "$CERT")"
@@ -197,7 +209,7 @@ warn_if_close() {
 
 # The client certificate and every certificate of the CA file, from disk.
 expiry_warnings() {
-    nth_cert "$CERT" 1 | warn_if_close client
+    openssl x509 -in "$CERT" 2>/dev/null | warn_if_close client
     n=$(cert_count "$CA")
     i=1
     while [ "$i" -le "${n:-0}" ]; do

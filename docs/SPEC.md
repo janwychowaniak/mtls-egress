@@ -3,7 +3,7 @@
 **Round 04** (2026-12-03), refined in implementation step 1. Round 01
 opened this file from the consumer's order; rounds 02 to 04 answered its
 questions and took in the consumer's comments; step 1 set the exact messages
-of §7.1.
+of §7.1 and the way the checks read certificates.
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -188,7 +188,7 @@ code [D9]:
 | 11 | a parameter has an invalid value | `<VAR> is not a port number (1-65535): <value>`, for either port, a leading zero included; `MTLS_SERVICE_NAME may hold only letters, digits, ".", "_" and "-", at most 32: <value>`; `<VAR> must be a plain file name: <value>`, for the three file names; `MTLS_CERT_WARN_DAYS is not a whole number of days: <value>`; `MTLS_CERT_WARN_INTERVAL is not a whole number of seconds above 0: <value>` |
 | 12 | the upstream host is not a DNS name | `MTLS_UPSTREAM_HOST is not a DNS name: <value>` |
 | 13 | the CA file is missing or unreadable | `CA file <path> cannot be read by uid <uid> gid <gid> <why>` |
-| 14 | the CA file holds no certificate, or one of its certificates does not parse | `CA file <path> does not parse as a PEM certificate` |
+| 14 | OpenSSL reads no certificate in the CA file, or cannot read one of them; or the file holds no plain CERTIFICATE block | `CA file <path> does not parse as a PEM certificate`; `CA file <path> holds no plain CERTIFICATE block (stunnel does not load a TRUSTED CERTIFICATE alone)` |
 | 15 | the client certificate is missing, unreadable or does not parse | `client certificate <path> cannot be read by uid <uid> gid <gid> <why>`; `client certificate <path> does not parse as a PEM certificate` |
 | 16 | the client certificate has expired or is not valid yet | `client certificate "<subject>" expired on <not after>`; `client certificate "<subject>" is not valid before <not before>` |
 | 17 | the process cannot read the key | `client key <path> cannot be read by uid <uid> gid <gid> <why>` |
@@ -208,6 +208,18 @@ In these messages:
 A DNS name is made of labels of letters, digits and `-`, 1 to 63 long, not
 starting or ending with `-`, at most 253 in all, with a last label that is
 not all digits. IP literals, `_` and a trailing dot fail.
+
+The checks read certificates as OpenSSL reads them, not with a parser of
+their own, so they accept what stunnel accepts: CRLF line endings, text around
+the blocks, several certificates in one file. The CA file must also hold at
+least one plain `CERTIFICATE` block. stunnel reads it a second time as the
+list of CA names, which takes no `TRUSTED CERTIFICATE`, so with such a block
+alone it does not start.
+
+Where the check and stunnel could differ, the check is the one that refuses.
+A CA file with a broken block among good ones is the measured case: stunnel
+starts with it and then fails every connection, while the check refuses it
+with code 14. T19 pins this agreement for every form of a CA file.
 
 Under a restart policy every attempt prints the same line. Codes 10–12 concern
 parameters, codes 13–19 files and code 20 the writable place. The reload
@@ -284,7 +296,8 @@ warning line appears at start, right after the start line, and then once every
 - For a certificate of the CA file the line says `certificate=ca`. A CA
   certificate that has already expired shows a negative `days_left`; it never
   stops the start, since a CA file may keep an old CA on purpose.
-- The loop reads the files from disk each time, so it follows a rotation.
+- The loop reads the files from disk each time, as the checks read them
+  (§7.1), so it follows a rotation.
 - The entrypoint starts the loop in the background and then execs stunnel
   [D13]. stunnel is therefore process 1: it receives SIGHUP directly, and it
   reaps the loop and any orphan. The image has no init process. Test T10
@@ -752,6 +765,8 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
 | T16 | The hardening of §8: a read-only root, no capabilities, `no_new_privs`, and writes only to the tmpfs. |
 | T17 | The clients command counts addresses, resolves them, and marks `127.0.0.1` as the diagnostics. |
 | T18 | `compose.yaml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied. |
+| T19 | The checks agree with stunnel on every form of a CA file: LF, CRLF, several certificates in CRLF, text around the blocks, a plain and a `TRUSTED CERTIFICATE` block, a `TRUSTED CERTIFICATE` alone, no certificate, and a broken block among good ones. The check never accepts a file that stunnel refuses or cannot use. |
+| T20 | Files with CRLF line endings: a start with all three files in CRLF, a reload to a CA file in CRLF, the warning for a client certificate in CRLF, and several CA certificates in CRLF, counted and each warned about. |
 
 The baseline, rootless Docker, rootless Podman and archive checks are CI jobs
 (§11.1).
@@ -762,7 +777,7 @@ Implementation starts on the owner's go, in these steps [D25]:
 
 1. **The image:** the Dockerfile, the entrypoint with its checks, the start
    line, health, the warning and the reload, plus the fake upstream and tests
-   T01–T13 and T16.
+   T01–T13, T16, T19 and T20.
 2. **Diagnostics and the clients command** (T15, T17), and the ceiling,
    measured and set (T14).
 3. **The recipes:** Compose with its README sections (T18), and the rootless
@@ -836,7 +851,9 @@ Podman 4.3 are shown by the consumer's acceptance (P1, K5, K6).
 - **[D9]** The startup checks, their order, codes 10–20 and messages are those
   of §7.1. Invalid values (11), a certificate not yet valid (16), an
   encrypted key (18) and an unwritable `/run/mtls-egress` (20) are additions
-  to the order (code 20 and the exact messages added in step 1).
+  to the order. The checks read certificates as OpenSSL reads them, and the
+  CA file needs a plain CERTIFICATE block (code 20 and the exact messages
+  added in step 1; the reading amended after comments C12–C14).
 - **[D10]** The image's own log lines use stunnel's timestamp format in UTC,
   as key=value lines (§7.2).
 - **[D11]** Certificates of the CA file are shown and warned about like the
