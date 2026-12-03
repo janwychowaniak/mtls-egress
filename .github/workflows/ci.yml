@@ -106,11 +106,15 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       # Ubuntu 24.04 confines unprivileged user namespaces through AppArmor, which
       # rootlesskit needs; the runner is thrown away after the job.
+      # The runner's Docker comes without its rootless extras, and apt has no
+      # source for them: the static extras of the very version the runner runs.
       - name: Rootless Docker for the runner's user
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          command -v dockerd-rootless-setuptool.sh ||
-            { sudo apt-get update && sudo apt-get install -y docker-ce-rootless-extras uidmap; }
+          version=$(docker version --format '{{.Server.Version}}')
+          curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-$version.tgz" |
+            sudo tar -xz -C /usr/local/bin --strip-components=1
+          command -v newuidmap || { sudo apt-get update && sudo apt-get install -y uidmap; }
           sudo loginctl enable-linger "$USER"
           XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export XDG_RUNTIME_DIR

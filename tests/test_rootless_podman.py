@@ -182,14 +182,28 @@ def test_podman_a_client_finds_the_tunnel_and_the_record_names_it(operator):
     """aardvark-dns resolves the tunnel's name, and answers the clients command's reverse lookup
     with the client container's name alone."""
     client = f"{PREFIX}-client"
+    # The tunnel was just started again by the rollback before: the client comes once it serves,
+    # and it tries until it gets through.
+    wait_for(lambda: podman("exec", NAME, "mtls-egress-health", check=False).returncode == 0, timeout=60,
+             what="the tunnel's healthcheck")
     podman("run", "-d", "--name", client, "--network", NET, f"{IMAGE_REPO}:{TAG['a']}",
-           "sh", "-c", f"nc -z -w 5 {NAME} 8443; exec sleep 300")
+           "sh", "-c", f"until nc -z -w 2 {NAME} 8443; do sleep 1; done; echo connected; exec sleep 300")
     address = wait_for(lambda: podman("inspect", "--format",
                                       "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", client).stdout.strip(),
                        what="the client's address")
-    wait_for(lambda: f"accepted connection from {address}:" in podman("logs", NAME).stderr + podman("logs", NAME).stdout,
-             timeout=30, what="the client's connection in the record")
-    record = podman("logs", NAME).stdout + podman("logs", NAME).stderr
+
+    def record():
+        out = podman("logs", NAME)
+        return out.stdout + out.stderr
+    try:
+        wait_for(lambda: f"accepted connection from {address}:" in record(), timeout=30,
+                 what="the client's connection in the record")
+    except AssertionError as timeout:
+        client_out = podman("logs", client)
+        raise AssertionError(f"{timeout}\n--- the tunnel's log, last lines:\n"
+                             + "\n".join(record().splitlines()[-15:])
+                             + f"\n--- the client's output:\n{client_out.stdout}{client_out.stderr}") from None
+    record = record()
     rows = podman("exec", "-i", NAME, "mtls-egress-clients", input=record).stdout.splitlines()
     mine = [row.split() for row in rows if row.startswith(f"{address} ")]
     assert mine and mine[0][-1] == client, rows
