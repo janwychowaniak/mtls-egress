@@ -549,8 +549,13 @@ What differs [D20]:
   `user@.service`, which takes an administrator. A user checks without one
   which controllers are delegated:
   `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`.
-  What the limits of §9 do when a controller is missing is measured in the CI
-  rootless-docker job (step 4), and the README states it.
+  Measured in the CI rootless-docker job, with rootless Docker 28.0.4: with
+  `cpu memory pids` delegated, the limits of §9 apply as under rootful Docker;
+  with only `memory pids`, Docker refuses the file's `cpus` (`NanoCPUs can not
+  be set, as your kernel does not support CPU CFS scheduler or the cgroup is not
+  mounted`), and the tunnel does not start. An override file with `cpus: 0`
+  takes the CPU limit away, and the tunnel then starts with the other limits.
+  The README states both, and the job pins them.
 - **Reboots.** The daemon is a systemd user service, so surviving a reboot
   needs lingering enabled for the user (`loginctl enable-linger`).
 - **Network and image store.** Traffic leaves through a user-mode network
@@ -720,8 +725,11 @@ wherever no later step needs the token [D22]. The jobs:
   rootless-docker checks live in `tests/test_rootless_docker.py`, skipped unless
   `MTLS_EGRESS_ROOTLESS_DOCKER=1`; the job installs rootless Docker for the
   runner's user, builds the image in that daemon, and runs the recipe twice:
-  with the controllers the runner delegates, and with only memory and pids
-  delegated;
+  with the controllers the runner delegates, `cpu memory pids`, and with only
+  memory and pids delegated, where `up` must fail on `cpus` and the override
+  file of §10.2 must bring the tunnel up. A `Delegate=` list in a drop-in adds
+  to the unit's own, so the drop-in resets it first, and the second pass stops
+  when cpu is still delegated;
 - **archive:** the release's archive round trip (§11.2) on the image built in
   CI, with no digest on record;
 - **gitleaks:** the secret scan already in the repository stays.

@@ -4,7 +4,8 @@ Skipped unless MTLS_EGRESS_ROOTLESS_DOCKER=1, with DOCKER_HOST naming the user's
 rootless daemon, which holds the image under test; the harness then runs there
 too. The key is prepared as the README says, the file runs with the
 `docker compose` plugin, and the limits of SPEC §9 are compared with the cgroup
-controllers delegated to the user.
+controllers delegated to the user. Without the cpu controller Docker refuses the
+file's `cpus`, and the override file the README gives brings the tunnel up.
 """
 import json
 import os
@@ -68,10 +69,18 @@ def test_rootless_docker_the_recipe(image, network, start_proxy, run_client, cer
     try:
         up = compose("up", "-d", check=False)
         print(f"up exited {up.returncode}:\n{up.stdout}{up.stderr}")
-        if "cpu" not in delegated:
-            # Measured once by this job: what the engine does with `cpus` without the cpu controller.
-            pytest.skip(f"cpu not delegated; up exited {up.returncode}: {up.stderr.strip()[-300:]}")
-        assert up.returncode == 0, up.stderr
+        if "cpu" in delegated:
+            assert up.returncode == 0, up.stderr
+            cpu_max = LIMITS["cpu"][1]
+        else:
+            # Without the cpu controller, Docker refuses the file's `cpus`, and the tunnel does
+            # not start; an override file with `cpus: 0` takes the CPU limit away, as the README says.
+            assert up.returncode != 0 and "NanoCPUs can not be set" in up.stdout + up.stderr, up.stderr
+            (d / "docker-compose.override.yml").write_text(
+                'version: "2.4"\nservices:\n  mtls-egress:\n    cpus: 0\n')
+            up = compose("up", "-d", check=False)
+            assert up.returncode == 0, up.stdout + up.stderr
+            cpu_max = None
         serving(name)
         request(run_client, name, "egress")
 
@@ -88,8 +97,10 @@ def test_rootless_docker_the_recipe(image, network, start_proxy, run_client, cer
                   for c, (f, _) in LIMITS.items()}
         print(f"inside the container: {json.dumps(inside)}")
         for controller, (_, value) in LIMITS.items():
-            if controller in delegated:
+            if controller in delegated and controller != "cpu":
                 assert inside[controller] == value, (controller, inside)
+        if cpu_max:
+            assert inside["cpu"] == cpu_max, inside
         assert docker("port", name).stdout.strip() == ""
     finally:
         compose("down", check=False)

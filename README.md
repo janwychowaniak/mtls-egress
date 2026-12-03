@@ -416,13 +416,27 @@ The same `docker-compose.yml` runs under rootless Docker, with the
   that group: under rootless Docker its root is the host user, so it can give
   the file a group of the user's own namespace. The user can still read the
   key, and no other account can.
-- **The limits.** The memory and CPU limits need those cgroup controllers
-  delegated to the user's Docker service, through a `Delegate=` drop-in for
-  `user@.service`, which takes an administrator. A user sees without one which
-  controllers are delegated:
+- **The limits.** The memory, process and CPU limits need those cgroup
+  controllers delegated to the user's Docker service, through a `Delegate=`
+  drop-in for `user@.service`, which takes an administrator. A user sees
+  without one which controllers are delegated:
 
   ```bash
   cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers
+  ```
+
+  With `cpu memory pids` there, the limits apply as under rootful Docker.
+  Where only `memory pids` are delegated, Docker refuses the file's `cpus`, and
+  the tunnel does not start: `NanoCPUs can not be set, as your kernel does not
+  support CPU CFS scheduler or the cgroup is not mounted`. Until an
+  administrator delegates `cpu` as well, a `docker-compose.override.yml` next to
+  the file takes the CPU limit away, and the other limits stay:
+
+  ```yaml
+  version: "2.4"
+  services:
+    mtls-egress:
+      cpus: 0
   ```
 
 - **Reboots.** The daemon is a systemd user service, so it comes back after a
