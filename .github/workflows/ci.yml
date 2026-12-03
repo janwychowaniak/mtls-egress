@@ -119,7 +119,9 @@ jobs:
           XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export XDG_RUNTIME_DIR
           for _ in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
-          dockerd-rootless-setuptool.sh install
+          # The runner's rootful daemon stays; the later steps reach the rootless one
+          # through DOCKER_HOST.
+          dockerd-rootless-setuptool.sh install --force
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock" >> "$GITHUB_ENV"
       - name: The rootless daemon and the controllers delegated to the user
