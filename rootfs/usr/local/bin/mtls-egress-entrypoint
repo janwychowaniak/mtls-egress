@@ -13,6 +13,12 @@ if [ "$#" -gt 0 ]; then
     exec "$@"
 fi
 
+# Until it execs stunnel, this shell is process 1, which ignores a signal it
+# has no handler for: a stop during the checks would wait for the runtime's
+# timeout and end with SIGKILL. It ends now as stunnel does, with exit code 0.
+# exec gives stunnel the default handlers back, and it sets its own.
+trap 'exit 0' TERM INT
+
 load_params
 check_params
 check_files

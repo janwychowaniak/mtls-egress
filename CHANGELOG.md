@@ -1,0 +1,43 @@
+# Changelog
+
+The release notes are the annotated tag messages. This file carries the same
+notes where they can be read without git, together with what each version was
+published as: the registry digest, the configuration digest, the digest of its
+base, and the stunnel and OpenSSL it runs. Corrections to them go here as
+errata.
+
+**A tag is never pushed again, not even to fix its message.** Pushing it runs
+the release again and can publish the same version under a different digest,
+which breaks the one property a pinned deployment stands on. A wrong line in a
+tag message is corrected here instead, as an erratum that says what the tag
+claims and what is true.
+
+A host compares the digest its image store shows after `docker load` of a
+release file. On Docker's `overlay2` image store, `docker image inspect` shows
+the configuration digest as the image's Id, which the archive carries byte for
+byte. On the containerd image store, the default of fresh installs of Engine 29,
+it shows the registry digest. The README says how to tell the two apart.
+
+## 0.1.0 — (pending: the date of the tag)
+
+`ghcr.io/janwychowaniak/mtls-egress@sha256:` (pending: from the release
+workflow's step summary)
+
+Configuration digest `sha256:` (pending). Base
+`docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`.
+stunnel (pending), OpenSSL (pending).
+
+The first release: a shared mutual-TLS egress tunnel for containers, stunnel in
+client mode on a network of its own.
+
+- The image runs on x86-64 baseline (v1) CPUs, as UID and GID 65532, with a
+  read-only root, no capabilities and `no-new-privileges`. It verifies the
+  egress proxy against the mounted CA file only, and its name always.
+- Startup checks with their own codes and messages, a healthcheck that opens
+  no connection through the tunnel, an expiry warning, rotation through
+  `mtls-egress-reload`, diagnostics stage by stage through `mtls-egress-diag`,
+  and the record of clients through `mtls-egress-clients`.
+- Recipes: `docker-compose.yml` for docker-compose 1.25.0 and 1.29.2 and the
+  `docker compose` plugin, rootful and rootless, and
+  `podman/mtls-egress-podman.sh` for rootless Podman 4.3 and later.
+- The ceiling is 1000 concurrent connections, with the recipes' limits.

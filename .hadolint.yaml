@@ -1,0 +1,6 @@
+# Package versions are not pinned within the base's branch (SPEC §8): the build
+# log and CHANGELOG.md record the image's for each release, and the test images
+# take what their pinned base's branch carries.
+ignored:
+  - DL3008
+  - DL3018

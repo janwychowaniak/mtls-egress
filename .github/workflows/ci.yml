@@ -1,0 +1,155 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every action is pinned to a commit SHA, since tags move; bump deliberately:
+#   git ls-remote --tags https://github.com/<owner>/<action>
+# Each job builds the image itself, with the classic builder, as the release does.
+env:
+  IMAGE: mtls-egress:ci
+  TESTS: uv run --with pytest --with cryptography pytest -q
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      # The image's scripts and the Podman script as POSIX sh, given together, so
+      # that shellcheck follows what they source.
+      - name: shellcheck
+        run: |
+          command -v shellcheck || { sudo apt-get update && sudo apt-get install -y shellcheck; }
+          shellcheck --version
+          shellcheck -s sh rootfs/usr/local/bin/* rootfs/usr/local/lib/mtls-egress/common.sh \
+            podman/mtls-egress-podman.sh tests/fake_upstream/upstream.sh
+          shellcheck .github/scripts/*.sh
+      - name: actionlint, the workflows
+        run: |
+          docker run --rm --network none -v "$PWD:/repo:ro" --workdir /repo \
+            rhysd/actionlint@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9 \
+            -color   # v1.7.7, with shellcheck on the run blocks
+      - name: hadolint
+        run: |
+          for f in Dockerfile tests/*/Dockerfile; do
+            echo "--- $f"
+            docker run --rm -i --network none -v "$PWD/.hadolint.yaml:/.hadolint.yaml:ro" \
+              hadolint/hadolint@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d \
+              hadolint --config /.hadolint.yaml - < "$f"   # v2.15.1
+          done
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: The classic build
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
+      - name: The tests (SPEC §12)
+        run: MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS tests
+
+  # The image's binaries on an x86-64 baseline (v1) CPU model, under QEMU user mode.
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: The classic build
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
+      - name: The baseline checks
+        run: MTLS_EGRESS_BASELINE=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS tests/test_baseline.py
+
+  rootless-podman:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: The classic build, in the runner's Docker
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
+      # The user's systemd, before Podman first runs: Podman keeps the runtime
+      # directory of its first run and refuses another one later.
+      - name: The user's systemd
+        run: |
+          sudo loginctl enable-linger "$USER"
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          podman --version
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+      - name: The Podman recipe
+        run: MTLS_EGRESS_PODMAN=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS tests/test_rootless_podman.py
+
+  rootless-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      # Ubuntu 24.04 confines unprivileged user namespaces through AppArmor, which
+      # rootlesskit needs; the runner is thrown away after the job.
+      - name: Rootless Docker for the runner's user
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          command -v dockerd-rootless-setuptool.sh ||
+            { sudo apt-get update && sudo apt-get install -y docker-ce-rootless-extras uidmap; }
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          dockerd-rootless-setuptool.sh install
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock" >> "$GITHUB_ENV"
+      - name: The rootless daemon and the controllers delegated to the user
+        run: |
+          docker info --format '{{.ServerVersion}} {{.SecurityOptions}} {{.CgroupVersion}}'
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+      - name: The classic build, in the rootless daemon
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
+      - name: The recipe under rootless Docker
+        run: MTLS_EGRESS_ROOTLESS_DOCKER=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS -s tests/test_rootless_docker.py
+      # Many hosts delegate only memory and pids to their users; this measures
+      # what the recipe's limits do there.
+      - name: The recipe without the cpu controller delegated
+        run: |
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart "user@$(id -u).service"
+          for _ in $(seq 1 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+          MTLS_EGRESS_ROOTLESS_DOCKER=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS -s -rs tests/test_rootless_docker.py
+
+  # The release's archive round trip (SPEC §11.2), with no digest on record.
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - name: The classic build
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
+      - name: Save by tag, remove, load, compare
+        run: .github/scripts/archive-image.sh mtls-egress ci -

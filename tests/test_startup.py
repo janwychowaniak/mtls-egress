@@ -119,6 +119,31 @@ def test_t07_every_attempt_under_a_restart_policy_prints_the_same_line(image, ne
         docker("rm", "-f", name, check=False)
 
 
+def test_t21_a_stop_during_the_checks_ends_at_once(certs, image, network, make_certs_dir):
+    """Until it execs stunnel, the entrypoint's shell is process 1 (SPEC §7.4). A stop then ends
+    at once with exit code 0, as a stop of stunnel does, instead of waiting for the timeout."""
+    import time
+    from conftest import HARDENING, PROXY_HOST, logs, unique, wait_for
+    # Sixty more CA certificates keep the shell busy for seconds: the start reads each of them.
+    many = b"".join(pki.Ca(f"Example Extra CA {i}").cert_pem for i in range(60))
+    name = unique("stop")
+    docker("run", "-d", "--name", name, "--network", network, *HARDENING,
+           "-v", f"{make_certs_dir(ca=certs.upstream_ca.cert_pem + many)}:{CERTS}:ro",
+           "-e", f"MTLS_UPSTREAM_HOST={PROXY_HOST}", "-e", "MTLS_UPSTREAM_PORT=8443", image)
+    try:
+        wait_for(lambda: docker("exec", name, "cat", "/proc/1/comm", check=False).stdout.strip()
+                 == "mtls-egress-ent", timeout=10, interval=0.05, what="the entrypoint as process 1")
+        began = time.monotonic()
+        docker("stop", "-t", "10", name)
+        took = time.monotonic() - began
+        code = docker("inspect", "-f", "{{.State.ExitCode}}", name).stdout.strip()
+        assert took < 3 and code == "0", (took, code)
+        # stunnel never ran: none of its lines, which all carry the level of O7's line.
+        assert not re.search(r"LOG\d\[", logs(name)), logs(name)
+    finally:
+        docker("rm", "-f", name, check=False)
+
+
 FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
 
 

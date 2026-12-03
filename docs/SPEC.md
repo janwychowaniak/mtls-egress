@@ -1,12 +1,14 @@
 # mtls-egress — specification
 
-**Round 04** (2026-12-03), refined in implementation steps 1 to 3. Round 01
+**Round 04** (2026-12-03), refined in implementation steps 1 to 4. Round 01
 opened this file from the consumer's order; rounds 02 to 04 answered its
 questions and took in the consumer's comments; step 1 set the exact messages
 of §7.1 and the way the checks read certificates; step 2 measured the ceiling
 (§9); step 3 named the Compose file after what docker-compose 1.25.0 finds,
 measured the reach of its log (§10.1) and set the Podman script's input
-(§10.3), which the first runs on Podman then corrected.
+(§10.3), which the first runs on Podman then corrected; step 4 set the CI
+jobs and what they measured (§11.1), the release (§11.2), the changelog and the
+README (§11.3, §11.4), and gave the entrypoint its trap (§7.4).
 This file is the implementation specification of `v0.1.0`. Rounds between
 the maintainer, the consumer and the owner extend it until the owner gives
 the go for implementation. Every decision carries its status and its round in
@@ -305,6 +307,11 @@ warning line appears at start, right after the start line, and then once every
   [D13]. stunnel is therefore process 1: it receives SIGHUP directly, and it
   reaps the loop and any orphan. The image has no init process. Test T10
   proves that no zombie accumulates.
+- Until it execs stunnel, the entrypoint's shell is process 1, which ignores a
+  signal it has no handler for, so a stop during the checks would wait for the
+  runtime's timeout and end with SIGKILL. The entrypoint therefore traps
+  SIGTERM and SIGINT and exits 0, as stunnel does on them; exec gives stunnel
+  the default handlers back. Test T21 pins it [D13].
 
 ### 7.5 Diagnostics
 
@@ -383,8 +390,9 @@ The name is the address's holder today, not necessarily the container that was
 logged. `127.0.0.1` is always the tunnel's own container, that is, the
 diagnostics command run with `exec` (§7.5), and the command marks it
 `(diagnostics)` instead of a name. Docker's embedded DNS answers reverse
-lookups for container addresses. Whether Podman's aardvark-dns does is
-measured in the CI Podman job (step 4), and the README states the result.
+lookups for container addresses with `<container>.<network>`. Under Podman 4.9.3
+with netavark, aardvark-dns answers them too, with the container's name alone:
+measured here and pinned by the rootless-podman job. The README states both.
 
 The lines come sorted by address, and an address the DNS gives no name for
 shows `-`. Run on a terminal, with no record on standard input, the command
@@ -630,8 +638,11 @@ Constraints the README states:
   that Docker (§10.1).
 - Rootless port forwarding replaces the client's address with an internal
   one. This is another reason for O4.
-- Whether `docker-compose.yml` also runs under podman-compose 1.0.3 is
-  reported after the CI Podman job (step 4).
+- podman-compose 1.0.3 does not run `docker-compose.yml`. Podman refuses the
+  file's tmpfs options `uid=` and `gid=`; podman-compose passes `${VAR:-}` on
+  without filling it in and drops `pids_limit`; and it ends with exit code 0
+  although no container was created. Measured here on Podman 4.9.3, and pinned
+  by the rootless-podman job.
 
 ## 11. CI, release, changelog and README
 
@@ -640,8 +651,11 @@ Constraints the README states:
 Every job runs on `ubuntu-24.04`. Every action is pinned to a commit SHA with
 its version in a comment, and checkout runs with `persist-credentials: false`
 wherever no later step needs the token [D22]. The jobs:
-- **lint:** shellcheck on the scripts, as POSIX sh, and hadolint on the
-  Dockerfile;
+- **lint:** shellcheck 0.9 on the scripts, as POSIX sh and given together so
+  that it follows what they source; actionlint on the workflows, with
+  shellcheck on their `run` blocks; and hadolint on every Dockerfile, with
+  `.hadolint.yaml` leaving package versions unpinned (§8). actionlint and
+  hadolint run as images pinned by digest;
 - **test:** the classic build (`DOCKER_BUILDKIT=0`), then the tests of §12
   against it;
 - **baseline:** the image's binaries under QEMU user mode, with an x86-64 v1
@@ -664,7 +678,19 @@ wherever no later step needs the token [D22]. The jobs:
   runs directly because a child of an emulated shell runs natively, so
   emulating a script proves nothing about the programs it starts. The image's
   own root keeps the host's libraries from mixing in. A hosted runner's own
-  CPU can show none of this;
+  CPU can show none of this.
+
+  The checks live in `tests/test_baseline.py`, skipped unless
+  `MTLS_EGRESS_BASELINE=1`, with a helper image (`tests/baseline/`, built as
+  `mtls-egress-test-baseline:<run>`) that holds Ubuntu 24.04's QEMU 8.2 and the
+  controls. QEMU 8.2 has no x86-64-v1 model, so the model is `qemu64` without
+  what it has beyond v1: `qemu64,-sse3,-cx16,-lahf-lm,-svm`. Measured here,
+  QEMU refuses on it with SIGILL every instruction x86-64-v2 adds but SSE3:
+  SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, and LAHF in 64-bit mode. SSE3 is
+  the one gap. Besides POPCNT, controls for CMPXCHG16B and LAHF prove the two
+  features the model takes away, and each control prints its result on QEMU's
+  `max` model. QEMU ends with 128 plus the signal's number when the program
+  dies by a signal, so the codes 129 to 159 are the deaths;
 - **rootless-docker** and **rootless-podman:** the recipes of §10.2 and §10.3
   on the runner, as far as a hosted runner allows. The rootless-podman job
   runs the Podman script twice, the second time with another image, and
@@ -680,7 +706,19 @@ wherever no later step needs the token [D22]. The jobs:
     old unit started again.
 
   The runner's Podman is newer than 4.3 and hides gaps specific to 4.3, which
-  the consumer's acceptance covers (K6, K12);
+  the consumer's acceptance covers (K6, K12).
+
+  The rootless-podman checks live in `tests/test_rootless_podman.py`, skipped
+  unless `MTLS_EGRESS_PODMAN=1`. The job turns lingering on and sets
+  `XDG_RUNTIME_DIR` before Podman first runs, since Podman keeps the runtime
+  directory of its first run and refuses another one later; on this machine the
+  same checks also ran from lingering off, which the script turned on. The
+  module also pins the reverse lookups of §7.6 and podman-compose (§10.3). The
+  rootless-docker checks live in `tests/test_rootless_docker.py`, skipped unless
+  `MTLS_EGRESS_ROOTLESS_DOCKER=1`; the job installs rootless Docker for the
+  runner's user, builds the image in that daemon, and runs the recipe twice:
+  with the controllers the runner delegates, and with only memory and pids
+  delegated;
 - **archive:** the release's archive round trip (§11.2) on the image built in
   CI, with no digest on record;
 - **gitleaks:** the secret scan already in the repository stays.
@@ -838,9 +876,12 @@ MTLS_EGRESS_TEST_IMAGE=mtls-egress:dev uv run --with pytest --with cryptography 
 | T18 | `docker-compose.yml` renders, starts, and is recreated after a change with the `docker compose` plugin and with docker-compose 1.29.2 and 1.25.0, the setting of §10.1 applied, each in an operator's directory with `.env` and `./certs`. The container carries what the file declares, a client on the network reaches it by name, and `down` leaves the network. A control without the setting fails where the engine calls for the setting. The recipes name the version of `VERSION`, and `.env.example` shows every variable the file reads. |
 | T19 | The checks agree with stunnel on every form of a CA file: LF, CRLF, several certificates in CRLF, text around the blocks, a plain and a `TRUSTED CERTIFICATE` block, a `TRUSTED CERTIFICATE` alone, no certificate, and a broken block among good ones. The check never accepts a file that stunnel refuses or cannot use. |
 | T20 | Files with CRLF line endings: a start with all three files in CRLF, a reload to a CA file in CRLF, the warning for a client certificate in CRLF, and several CA certificates in CRLF, counted and each warned about. |
+| T21 | A stop while the entrypoint is still process 1, held there by a CA file of sixty more certificates, ends at once with exit code 0, and stunnel never ran. |
 
 The baseline, rootless Docker, rootless Podman and archive checks are CI jobs
-(§11.1).
+(§11.1). The first three are modules of `tests/`, skipped unless their job sets
+its variable, so that the same checks run on any machine that has what they
+need.
 
 ## 13. Implementation steps
 
@@ -934,7 +975,9 @@ acceptance (P1, K5, K6).
   client certificate, and never stop the start (§7.2, §7.4).
 - **[D12]** The healthcheck's checks, output and timing are those of §7.3.
 - **[D13]** stunnel is process 1, and the warning loop is its child. The image
-  has no init process (§7.4).
+  has no init process. Until it execs stunnel, the entrypoint traps SIGTERM and
+  SIGINT and exits 0 (§7.4; the trap added in step 4 on the owner's decision,
+  its exit code as stunnel's).
 - **[D14]** The reload command is `mtls-egress-reload` (§6).
 - **[D15]** The diagnostics command is `mtls-egress-diag`, with its stages,
   lines and codes 21–26, and `--tunnel` for a one-off container. The README
@@ -971,9 +1014,11 @@ acceptance (P1, K5, K6).
   §11.1. The baseline job starts every binary of the image, runs the busybox
   applets the scripts use and does a tunnel's work under the v1 model; the
   rootless-podman job tests the upgrade path and two failed upgrades. The
-  tests use pytest through uv, under the `mtls-egress-test-` prefix (§12;
-  amended in round 03 after C6 and C7, in round 04 after C10 and C11, and
-  after `query-10`: the container killed rather than removed).
+  tests use pytest through uv, under the `mtls-egress-test-` prefix. The lint
+  job also runs actionlint, and the baseline and rootless jobs run modules of
+  `tests/` that their variable switches on (§11.1, §12; amended in round 03
+  after C6 and C7, in round 04 after C10 and C11, after `query-10`: the
+  container killed rather than removed, and in step 4).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2. The build requires the
   `VERSION` build argument (§8; added in step 1).

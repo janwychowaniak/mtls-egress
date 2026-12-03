@@ -1,0 +1,150 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+# Adapted from the sibling vt-proxy at v0.4.0. The repository's default for
+# GITHUB_TOKEN is read-only; each job elevates exactly what it needs: publish the
+# package, archive the release. Actions are pinned to a commit SHA.
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      image-id: ${{ steps.push.outputs.image-id }}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+
+      # Before anything is built or pushed, so that a failed gate burns no version.
+      # The checkout leaves only a lightweight copy of the tag, so the tag is fetched
+      # as pushed: an annotated tag carries the release notes, a lightweight one does not.
+      - name: The tag must be annotated and equal v plus VERSION
+        run: |
+          git fetch --no-tags --depth=1 --force origin \
+            "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag || {
+            echo "::error::$GITHUB_REF_NAME is a lightweight tag; a release needs an annotated tag, whose message is its notes"; exit 1; }
+          test "v$(cat VERSION)" = "$GITHUB_REF_NAME" || {
+            echo "::error::git tag $GITHUB_REF_NAME does not match VERSION $(cat VERSION)"; exit 1; }
+
+      # The classic build of the tagged commit, and the tests on that very image.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: The classic build
+        run: |
+          DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE:$(cat VERSION)" .
+      - name: The tests (SPEC §12)
+        run: |
+          MTLS_EGRESS_TEST_IMAGE="$IMAGE:$(cat VERSION)" \
+            uv run --with pytest --with cryptography pytest -q tests
+
+      # Login only after the build and the tests, so that the registry credential
+      # exists for the push alone; no latest is pushed. The step summary is the
+      # first record of the values CHANGELOG.md gets by hand afterwards. The
+      # configuration digest is read from the manifest the registry holds, not from
+      # the runner's .Id, which on the containerd image store is the manifest digest.
+      - name: Push, and record what was published
+        id: push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(cat VERSION)
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$version"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$version")
+          digest=${digest#*@}
+          image_id=$(docker manifest inspect "$IMAGE@$digest" |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["config"]["digest"])')
+          base=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$IMAGE:$version")
+          versions=$(docker run --rm "$IMAGE:$version" stunnel -version 2>&1)
+          stunnel=$(printf '%s\n' "$versions" | sed -n 's/^stunnel \([0-9][0-9.]*\) .*/\1/p' | head -n 1)
+          openssl=$(printf '%s\n' "$versions" | sed -n 's/^Running *with OpenSSL \([^ ]*\).*/\1/p' | head -n 1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $IMAGE:$version"
+            echo "- registry digest: \`$digest\`"
+            echo "- configuration digest: \`$image_id\`"
+            echo "- base: docker.io/library/alpine:3.24@\`$base\`"
+            echo "- stunnel $stunnel, OpenSSL $openssl"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "published $IMAGE:$version: $digest, configuration $image_id, base $base, stunnel $stunnel, OpenSSL $openssl"
+
+  # The release files: the published image as an archive, for a host that cannot
+  # reach the registry, and its checksum. The only job that writes to the
+  # repository, and it runs after the push, so a failure here leaves the published
+  # image as it is: "Re-run failed jobs" repeats this job alone and reaches the
+  # same end state. A second tag is never the fix.
+  archive:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      IMAGE_ID: ${{ needs.publish.outputs.image-id }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+
+      # Pulled by digest, so that the archive holds exactly what was published,
+      # under its full tag.
+      - name: Save the published image, and load it back into a store without it
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$IMAGE@$DIGEST"
+          docker tag "$IMAGE@$DIGEST" "$IMAGE:$version"
+          .github/scripts/archive-image.sh "$IMAGE" "$version" "$IMAGE_ID"
+          echo "- archive: \`$(cat "mtls-egress-$version.tar.gz.sha256")\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # The notes below are read from the tag, which the checkout left lightweight.
+      - name: Fetch the tag as pushed
+        run: |
+          git fetch --no-tags --depth=1 --force origin \
+            "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+
+      # Created from the tag message; on a re-run the files are replaced and the
+      # notes rewritten from the tag, so the job always ends in the same state.
+      - name: Create or update the release
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          files=("mtls-egress-$version.tar.gz" "mtls-egress-$version.tar.gz.sha256")
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            git tag --list "$GITHUB_REF_NAME" --format='%(contents)' > "$RUNNER_TEMP/notes.md"
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --verify-tag --notes-from-tag --title "$GITHUB_REF_NAME"
+          fi
+
+      # Checked on what was published rather than on what was sent, so that a
+      # cause nobody has met yet turns the job red as well. Trailing newlines are
+      # not part of the comparison.
+      - name: The release notes are the tag message
+        run: |
+          tag_notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(contents)')
+          release_notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)
+          if [ -z "$tag_notes" ] || [ "$tag_notes" != "$release_notes" ]; then
+            echo "::error::the notes of release $GITHUB_REF_NAME are not its tag message"
+            diff <(printf '%s\n' "$tag_notes") <(printf '%s\n' "$release_notes") | head -20 || true
+            exit 1
+          fi
