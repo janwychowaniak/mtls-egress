@@ -697,12 +697,16 @@ wherever no later step needs the token [D22]. The jobs:
   `MTLS_EGRESS_BASELINE=1`, with a helper image (`tests/baseline/`, built as
   `mtls-egress-test-baseline:<run>`) that holds Ubuntu 24.04's QEMU 8.2 and the
   controls. QEMU 8.2 has no x86-64-v1 model, so the model is `qemu64` without
-  what it has beyond v1: `qemu64,-sse3,-cx16,-lahf-lm,-svm`. Measured here,
-  QEMU refuses on it with SIGILL every instruction x86-64-v2 adds but SSE3:
-  SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, and LAHF in 64-bit mode. SSE3 is
-  the one gap. Besides POPCNT, controls for CMPXCHG16B and LAHF prove the two
-  features the model takes away, and each control prints its result on QEMU's
-  `max` model. QEMU ends with 128 plus the signal's number when the program
+  what it has beyond v1: `qemu64,-sse3,-cx16,-lahf-lm,-svm`. Measured here
+  and by the consumer (`query-14`), QEMU refuses on it with SIGILL every
+  instruction x86-64-v2 adds but SSE3's x87 FISTTP: SSE3's SIMD instructions,
+  SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, and LAHF in 64-bit mode. FISTTP
+  is the one gap. Besides POPCNT, controls for CMPXCHG16B, LAHF and SSE3's
+  HADDPD prove what the model takes away. Each executes its instruction through
+  inline assembly, since a compiler can turn an intrinsic into other
+  instructions (a horizontal add of which one lane is read becomes a scalar
+  addition), and the helper's build stops when a control's `main` lacks its
+  instruction. Each control prints its result on QEMU's `max` model. QEMU ends with 128 plus the signal's number when the program
   dies by a signal, so the codes 129 to 159 are the deaths;
 - **rootless-docker** and **rootless-podman:** the recipes of §10.2 and §10.3
   on the runner, as far as a hosted runner allows. The rootless-podman job
@@ -1034,7 +1038,8 @@ acceptance (P1, K5, K6).
   job also runs actionlint, and the baseline and rootless jobs run modules of
   `tests/` that their variable switches on (§11.1, §12; amended in round 03
   after C6 and C7, in round 04 after C10 and C11, after `query-10`: the
-  container killed rather than removed, and in step 4).
+  container killed rather than removed, in step 4, and after `query-14`: the
+  controls in inline assembly, and one for SSE3).
 - **[D23]** The release has the `VERSION` file, the workflow adapted from the
   sibling, the labels and the archive of §11.2. The build requires the
   `VERSION` build argument (§8; added in step 1).

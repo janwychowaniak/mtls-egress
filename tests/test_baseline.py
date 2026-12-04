@@ -7,9 +7,10 @@ in. Directly, because a child of an emulated program runs natively: emulating a
 script proves nothing about the programs it starts. Three layers: every ELF
 executable of the image starts; each busybox applet the scripts use runs on test
 input; and the image does a tunnel's work against the fake upstream, which runs
-natively. Controls that use POPCNT, CMPXCHG16B and LAHF must die with SIGILL on
-the model. QEMU 8.2 refuses there every instruction that x86-64-v2 adds but SSE3,
-measured: SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B and LAHF in 64-bit mode.
+natively. Controls that use POPCNT, CMPXCHG16B, LAHF and SSE3's HADDPD must die
+with SIGILL on the model. QEMU 8.2 refuses there every instruction that x86-64-v2
+adds but SSE3's x87 FISTTP, measured: SSE3's SIMD instructions, SSSE3, SSE4.1,
+SSE4.2, POPCNT, CMPXCHG16B, and LAHF in 64-bit mode.
 """
 import hashlib
 import os
@@ -205,9 +206,9 @@ def test_baseline_the_controls_die_on_the_model(helper, image_root, network):
     script = "\n".join(
         f"qemu-x86_64 -cpu {cpu} /usr/local/bin/control-{c} >/tmp/out 2>&1; "
         f"echo \"@@ {c}-{label} exit=$?\"; cat /tmp/out"
-        for c in ("popcnt", "cx16", "lahf") for cpu, label in ((CPU, "v1"), ("max", "max")))
+        for c in ("popcnt", "cx16", "lahf", "sse3") for cpu, label in ((CPU, "v1"), ("max", "max")))
     blocks = _blocks(emulate(helper, image_root, network, script).stdout)
-    for c, result in (("popcnt", "8"), ("cx16", "0"), ("lahf", "ok 255")):
+    for c, result in (("popcnt", "8"), ("cx16", "1"), ("lahf", "ok 255"), ("sse3", "256")):
         exit_line, out = blocks[f"{c}-v1"]
         assert exit_line == "exit=132", (c, exit_line, out)  # 128 + SIGILL
         assert blocks[f"{c}-max"] == ("exit=0", result), blocks[f"{c}-max"]

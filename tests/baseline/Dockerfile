@@ -8,6 +8,11 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-user gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY controls.c /src/controls.c
-RUN gcc -O2 -static -mpopcnt -DPOPCNT -o /usr/local/bin/control-popcnt /src/controls.c \
-    && gcc -O2 -static -mcx16 -DCX16 -o /usr/local/bin/control-cx16 /src/controls.c \
-    && gcc -O2 -static -DLAHF -o /usr/local/bin/control-lahf /src/controls.c
+# Each control's main must hold its instruction: the build stops otherwise.
+RUN for c in popcnt:POPCNT:popcnt cx16:CX16:cmpxchg16b lahf:LAHF:lahf sse3:SSE3:haddpd; do \
+        name=${c%%:*}; rest=${c#*:}; macro=${rest%%:*}; insn=${rest#*:}; \
+        bin=/usr/local/bin/control-$name; \
+        gcc -O2 -static -D"$macro" -o "$bin" /src/controls.c || exit 1; \
+        objdump -d --disassemble=main "$bin" > /tmp/main.s || exit 1; \
+        if ! grep -qw "$insn" /tmp/main.s; then echo "control-$name: no $insn in main" >&2; exit 1; fi; \
+    done
