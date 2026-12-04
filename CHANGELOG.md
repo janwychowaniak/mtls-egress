@@ -18,14 +18,16 @@ the configuration digest as the image's Id, which the archive carries byte for
 byte. On the containerd image store, the default of fresh installs of Engine 29,
 it shows the registry digest. The README says how to tell the two apart.
 
-## 0.1.0 — (pending: the date of the tag)
+## 0.1.0 — 2026-12-04
 
-`ghcr.io/janwychowaniak/mtls-egress@sha256:` (pending: from the release
-workflow's step summary)
+`ghcr.io/janwychowaniak/mtls-egress@sha256:8e8cb147535ceaea92cefd698ba6a6263afe1651eba647afec35200a1ecb1461`
 
-Configuration digest `sha256:` (pending). Base
+Configuration digest
+`sha256:491a0ea083d7a62147c0b1306826829ebab484799478fb44eb61c6bf937cfc09`, which
+is the image's Id on Docker's `overlay2` image store, after a pull and after
+`docker load` of the release file alike. Base
 `docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`.
-stunnel (pending), OpenSSL (pending).
+stunnel 5.82, OpenSSL 3.5.10.
 
 The first release: a shared mutual-TLS egress tunnel for containers, stunnel in
 client mode on a network of its own.
