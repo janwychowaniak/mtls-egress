@@ -65,6 +65,7 @@ jobs:
           digest=${digest#*@}
           image_id=$(docker manifest inspect "$IMAGE@$digest" |
             python3 -c 'import json, sys; print(json.load(sys.stdin)["config"]["digest"])')
+          base_name=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.name"}}' "$IMAGE:$version")
           base=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$IMAGE:$version")
           versions=$(docker run --rm "$IMAGE:$version" stunnel -version 2>&1)
           stunnel=$(printf '%s\n' "$versions" | sed -n 's/^stunnel \([0-9][0-9.]*\) .*/\1/p' | head -n 1)
@@ -75,10 +76,10 @@ jobs:
             echo "### $IMAGE:$version"
             echo "- registry digest: \`$digest\`"
             echo "- configuration digest: \`$image_id\`"
-            echo "- base: docker.io/library/alpine:3.24@\`$base\`"
+            echo "- base: \`$base_name@$base\`"
             echo "- stunnel $stunnel, OpenSSL $openssl"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "published $IMAGE:$version: $digest, configuration $image_id, base $base, stunnel $stunnel, OpenSSL $openssl"
+          echo "published $IMAGE:$version: $digest, configuration $image_id, base $base_name@$base, stunnel $stunnel, OpenSSL $openssl"
 
   # The release files: the published image as an archive, for a host that cannot
   # reach the registry, and its checksum. The only job that writes to the
