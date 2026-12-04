@@ -1,4 +1,4 @@
-"""Startup checks and the start line: T07 and T08 (SPEC §7.1, §7.2)."""
+"""Startup checks and the start line: T07 and T08."""
 import pathlib
 import re
 from datetime import datetime, timedelta, timezone
@@ -120,7 +120,7 @@ def test_t07_every_attempt_under_a_restart_policy_prints_the_same_line(image, ne
 
 
 def test_t21_a_stop_during_the_checks_ends_at_once(certs, image, network, make_certs_dir):
-    """Until it execs stunnel, the entrypoint's shell is process 1 (SPEC §7.4). A stop then ends
+    """Until it execs stunnel, the entrypoint's shell is process 1. A stop then ends
     at once with exit code 0, as a stop of stunnel does, instead of waiting for the timeout."""
     import time
     from conftest import HARDENING, PROXY_HOST, logs, unique, wait_for

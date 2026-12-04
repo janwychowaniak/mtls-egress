@@ -1,4 +1,4 @@
-"""Rotation: T11 (SPEC §6)."""
+"""Rotation: T11."""
 import os
 import re
 

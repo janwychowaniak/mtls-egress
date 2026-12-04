@@ -1,4 +1,4 @@
-"""The diagnostics command: T15 (SPEC §7.5)."""
+"""The diagnostics command: T15."""
 import pytest
 
 from conftest import CERTS, PROXY_HOST, TARGET_TLS, docker, unique

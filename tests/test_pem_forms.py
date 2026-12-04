@@ -1,4 +1,4 @@
-"""Certificate files in other forms: T19 and T20 (SPEC §7.1, §7.4)."""
+"""Certificate files in other forms: T19 and T20."""
 import os
 import re
 import time

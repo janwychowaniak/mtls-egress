@@ -34,7 +34,7 @@ PROXY_HOST = "proxy.example.net"
 TARGET = "target.example.org:8080"
 UID = 65532
 CERTS = "/etc/mtls-egress/certs"
-# The recipes' limits (SPEC §9): open files, processes and threads, memory, CPU.
+# The recipes' limits (README: "The ceiling"): open files, processes and threads, memory, CPU.
 RECIPE_LIMITS = ["--ulimit", "nofile=2048:2048", "--pids-limit", "1200", "--memory", "256m", "--cpus", "1.0"]
 TARGET_TLS = "target.example.org:8444"
 HARDENING = ["--read-only", "--tmpfs", f"/run/mtls-egress:size=1m,mode=0700,uid={UID},gid={UID}",

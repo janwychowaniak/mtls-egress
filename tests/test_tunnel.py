@@ -1,4 +1,4 @@
-"""The tunnel's behaviour against the fake upstream: T01-T06 and T12 (SPEC §12)."""
+"""The tunnel's behaviour against the fake upstream: T01-T06 and T12."""
 import re
 import time
 

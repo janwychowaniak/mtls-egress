@@ -1,4 +1,4 @@
-"""The record of clients: T17 (SPEC §7.6)."""
+"""The record of clients: T17."""
 import re
 
 from conftest import TARGET, TARGET_TLS, docker, logs, unique, wait_for

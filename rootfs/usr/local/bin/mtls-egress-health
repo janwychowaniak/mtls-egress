@@ -1,5 +1,5 @@
 #!/bin/sh
-# The healthcheck (SPEC §7.3): a socket listens on the listen port, the three
+# The healthcheck (README: "Health, and a start that fails"): a socket listens on the listen port, the three
 # files are readable, and the client certificate is valid now. It opens no
 # connection through the tunnel: any connection to the listener would make
 # stunnel open a mutual-TLS session to the upstream and log a line of the

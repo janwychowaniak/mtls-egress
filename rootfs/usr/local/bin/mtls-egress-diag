@@ -1,5 +1,5 @@
 #!/bin/sh
-# Diagnostics (SPEC §7.5), run on demand, never periodically:
+# Diagnostics (README: "Diagnostics"), run on demand, never periodically:
 #
 #   mtls-egress-diag [--tunnel HOST:PORT] https://TARGET[:PORT][/PATH]
 #

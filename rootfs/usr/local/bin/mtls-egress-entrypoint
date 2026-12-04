@@ -1,5 +1,5 @@
 #!/bin/sh
-# The container's entrypoint (SPEC §3, §7.1, §7.2, §7.4). It checks the inputs,
+# The container's entrypoint (README: "Health, and a start that fails"). It checks the inputs,
 # writes stunnel's configuration, prints the start line and any expiry warning,
 # starts the warning loop, and execs stunnel as process 1, which then receives
 # SIGHUP directly and reaps the loop and any orphan.

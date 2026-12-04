@@ -1,9 +1,9 @@
-"""The Compose recipe under rootless Docker: the CI job rootless-docker (SPEC §10.2, §11.1).
+"""The Compose recipe under rootless Docker: the CI job rootless-docker.
 
 Skipped unless MTLS_EGRESS_ROOTLESS_DOCKER=1, with DOCKER_HOST naming the user's
 rootless daemon, which holds the image under test; the harness then runs there
 too. The key is prepared as the README says, the file runs with the
-`docker compose` plugin, and the limits of SPEC §9 are compared with the cgroup
+`docker compose` plugin, and the recipe's limits are compared with the cgroup
 controllers delegated to the user. Without the cpu controller Docker refuses the
 file's `cpus`, and the override file the README gives brings the tunnel up.
 """

@@ -401,8 +401,9 @@ for each version what each image store shows:
   after a pull and after the load alike.
 - On the containerd image store, the default of fresh installs of Engine 29,
   the Id after the load is the digest of the manifest the file carries, which
-  `docker save` wrote and which is not the registry's: the file holds the
-  layers uncompressed. After a pull, the Id there is the registry digest.
+  `docker save` wrote. It need not be the registry's: the 0.1.0 file was saved
+  on an `overlay2` store, which wrote a manifest of its own over uncompressed
+  layers. After a pull, the Id there is the registry digest.
 
 `docker info` tells the two stores apart: on the containerd store its
 `DriverStatus` lists `driver-type io.containerd.snapshotter.v1`. Under Podman,

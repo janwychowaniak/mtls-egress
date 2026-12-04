@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 # Shared by mtls-egress-entrypoint, mtls-egress-health and mtls-egress-reload:
-# the parameters with their defaults, the checks with their codes (SPEC §7.1),
-# the certificate details, and the image's own log lines (SPEC §7.2).
+# the parameters with their defaults, the checks with their codes (README:
+# "Health, and a start that fails"), the certificate details, and the image's
+# own log lines.
 
 CERT_DIR=/etc/mtls-egress/certs
 RUN_DIR=/run/mtls-egress
@@ -195,7 +196,7 @@ check_files() {
 }
 
 # warn_if_close KIND: one warning line when the certificate on standard input
-# expires within the window (SPEC §7.4); silent when it does not parse.
+# expires within the window; silent when it does not parse.
 warn_if_close() {
     pem=$(cat)
     na=$(printf '%s\n' "$pem" | not_after_of)

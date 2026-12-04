@@ -43,7 +43,7 @@ jobs:
         run: |
           DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
             --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE:$(cat VERSION)" .
-      - name: The tests (SPEC §12)
+      - name: The tests
         run: |
           MTLS_EGRESS_TEST_IMAGE="$IMAGE:$(cat VERSION)" \
             uv run --with pytest --with cryptography pytest -q tests

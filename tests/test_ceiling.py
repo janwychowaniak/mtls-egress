@@ -1,4 +1,4 @@
-"""The concurrency ceiling: T14 (SPEC §9)."""
+"""The concurrency ceiling: T14."""
 import re
 
 from conftest import RECIPE_LIMITS, ROOMY, TARGET, docker, logs, unique, wait_for

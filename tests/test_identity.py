@@ -1,4 +1,4 @@
-"""The process identity, the key modes and the hardening: T13 and T16 (SPEC §5, §8)."""
+"""The process identity, the key modes and the hardening: T13 and T16."""
 import json
 
 import pytest

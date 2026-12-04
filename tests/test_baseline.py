@@ -1,4 +1,4 @@
-"""The image's binaries on an x86-64 baseline (v1) CPU: the CI job baseline (SPEC §11.1).
+"""The image's binaries on an x86-64 baseline (v1) CPU: the CI job baseline.
 
 Skipped unless MTLS_EGRESS_BASELINE=1. Each binary runs directly under QEMU user
 mode, in a helper container (tests/baseline/) on the tests' network, with the

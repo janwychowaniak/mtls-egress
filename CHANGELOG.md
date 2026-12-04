@@ -16,7 +16,7 @@ A host compares the digest its image store shows after `docker load` of a
 release file. On Docker's `overlay2` image store, `docker image inspect` shows
 the configuration digest as the image's Id, which the archive carries byte for
 byte. On the containerd image store, the default of fresh installs of Engine 29,
-it shows the digest of the manifest the archive carries, which is not the
+it shows the digest of the manifest the archive carries, which need not be the
 registry's, so each version records it as well. The README says how to tell the
 two stores apart.
 

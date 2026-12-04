@@ -1,5 +1,5 @@
 #!/bin/sh
-# The record of clients (SPEC §7.6): reads stunnel's log lines on standard
+# The record of clients (README: "The log and the record of clients"): reads stunnel's log lines on standard
 # input and prints one line per client address: the count, the first and the
 # last time seen, and the name the network's DNS gives for the address now,
 # which is the address's holder today, not necessarily the container logged.

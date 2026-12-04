@@ -1,4 +1,4 @@
-"""The Podman recipe on rootless Podman: the CI job rootless-podman (SPEC §10.3, §11.1).
+"""The Podman recipe on rootless Podman: the CI job rootless-podman.
 
 Skipped unless MTLS_EGRESS_PODMAN=1. The tests run in order, as one operator's
 history: podman/mtls-egress-podman.sh from a directory with .env and ./certs,

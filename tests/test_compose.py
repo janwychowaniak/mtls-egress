@@ -1,4 +1,4 @@
-"""The Compose recipe: T18 (SPEC §10.1).
+"""The Compose recipe: T18.
 
 docker-compose.yml renders, starts and is recreated after a change with the
 `docker compose` plugin, and with docker-compose 1.29.2 and 1.25.0, which run

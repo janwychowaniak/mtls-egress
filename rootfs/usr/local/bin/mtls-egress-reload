@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rotation (SPEC §6): run once the files in the mounted directory have been
+# Rotation (README: "Rotation"): run once the files in the mounted directory have been
 # replaced. It checks them as they are now (codes 13-19, as at start) and only
 # then sends SIGHUP to stunnel, process 1, which reloads them: new connections
 # use the new certificate, open ones stay up. When a check fails it signals

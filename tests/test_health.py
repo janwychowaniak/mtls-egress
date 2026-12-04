@@ -1,4 +1,4 @@
-"""Health and the expiry warning: T09 and T10 (SPEC §7.3, §7.4)."""
+"""Health and the expiry warning: T09 and T10."""
 import re
 import time
 from datetime import timedelta

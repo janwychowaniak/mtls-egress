@@ -56,7 +56,7 @@ jobs:
         run: |
           DOCKER_BUILDKIT=0 docker build --build-arg VERSION="$(cat VERSION)" \
             --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE" .
-      - name: The tests (SPEC §12)
+      - name: The tests
         run: MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS tests
 
   # The image's binaries on an x86-64 baseline (v1) CPU model, under QEMU user mode.
@@ -156,7 +156,7 @@ jobs:
           esac
           MTLS_EGRESS_ROOTLESS_DOCKER=1 MTLS_EGRESS_TEST_IMAGE="$IMAGE" $TESTS -s -rs tests/test_rootless_docker.py
 
-  # The release's archive round trip (SPEC §11.2), with no digest on record.
+  # The release's archive round trip, with no digest on record.
   archive:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
