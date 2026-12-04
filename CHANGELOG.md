@@ -30,14 +30,19 @@ stunnel (pending), OpenSSL (pending).
 The first release: a shared mutual-TLS egress tunnel for containers, stunnel in
 client mode on a network of its own.
 
-- The image runs on x86-64 baseline (v1) CPUs, as UID and GID 65532, with a
-  read-only root, no capabilities and `no-new-privileges`. It verifies the
-  egress proxy against the mounted CA file only, and its name always.
+- The image runs as UID and GID 65532, with a read-only root, no capabilities
+  and `no-new-privileges`. It verifies the egress proxy against the mounted CA
+  file only, and its name always.
+- It is built on Alpine 3.24, whose packages target x86-64 baseline (v1) CPUs.
+  CI runs its binaries under QEMU on a v1 model, which refuses every
+  instruction x86-64-v2 adds except SSE3.
 - Startup checks with their own codes and messages, a healthcheck that opens
   no connection through the tunnel, an expiry warning, rotation through
   `mtls-egress-reload`, diagnostics stage by stage through `mtls-egress-diag`,
   and the record of clients through `mtls-egress-clients`.
 - Recipes: `docker-compose.yml` for docker-compose 1.25.0 and 1.29.2 and the
   `docker compose` plugin, rootful and rootless, and
-  `podman/mtls-egress-podman.sh` for rootless Podman 4.3 and later.
+  `podman/mtls-egress-podman.sh` for rootless Podman 4.3 and later. Under
+  rootless Docker, the file's CPU limit needs the cpu controller delegated to
+  the user; the README gives an override where it is not.
 - The ceiling is 1000 concurrent connections, with the recipes' limits.
