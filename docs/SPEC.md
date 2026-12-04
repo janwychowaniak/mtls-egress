@@ -502,19 +502,24 @@ It runs with docker-compose 1.25.0 and 1.29.2 and with the `docker compose`
 plugin, on Engine 26 to 29, with the settings the README gives per Engine
 range:
 
-| Engine | docker-compose 1.25.0 and 1.29.2 | `docker compose` plugin |
-|---|---|---|
-| 26 | measured by the consumer before the tag (P1) | none needed |
-| 29 | `COMPOSE_API_VERSION=1.44` | none needed |
+| Engine | docker-compose 1.25.0 | docker-compose 1.29.2 | `docker compose` plugin |
+|---|---|---|---|
+| 26 | nothing needed | not measured | nothing needed |
+| 29 | `COMPOSE_API_VERSION=1.44` | `COMPOSE_API_VERSION=1.44` | nothing needed |
 
-The consumer measures the Engine 26 row in K5, before the tag [P1]: an `up`,
-a change, and a second `up` that recreates the container, with each
-docker-compose version an Engine 26 machine has, with and without
-`COMPOSE_API_VERSION=1.44`. A combination that no Engine 26 machine can run
-stays in the row as "not measured". The Engine 29 row is measured here (T18),
-with a control: without the setting, Engine 29 refuses docker-compose 1.25.0,
-and docker-compose 1.29.2 fails to recreate the container. The setting goes
-into `.env` or the environment, and docker-compose 1.x reads it from both.
+The consumer measured the Engine 26 row in P1 (`query-13`), with a probe that
+runs `up`, a change and a second `up` that recreates the container, with and
+without `COMPOSE_API_VERSION=1.44` in `.env`: on Engine 26.1.3 (API 1.45),
+docker-compose 1.25.0 recreates the container both ways; on Engine 28.2.2 (API
+1.50), docker-compose 1.29.2 fails with `KeyError: 'ContainerConfig'` without
+the setting and recreates the container with it. No Engine 26 machine at hand
+has docker-compose 1.29.2, so that cell stays "not measured". The Engine 29 row
+is measured here (T18), with a control: without the setting, Engine 29 refuses
+docker-compose 1.25.0, and docker-compose 1.29.2 fails to recreate the
+container. So 1.25.0 needs the setting only where the engine refuses API 1.35,
+and 1.29.2 wherever the engine's API is above 1.44; the setting holds for both
+on every engine measured. It goes into `.env` or the environment, and
+docker-compose 1.x reads it from both.
 
 The two traps behind this table:
 - docker-compose 1.25.0 asks for API 1.35 with a 2.4 file, which Engine 26
@@ -1044,7 +1049,9 @@ acceptance (P1, K5, K6).
 - **[P1]** (the consumer) The consumer measures the API setting for
   docker-compose 1.x on Engine 26 in K5, before the tag. A combination that no
   Engine 26 machine can run stays "not measured", and no CI job installs
-  Engine 26 (§10.1).
+  Engine 26 (§10.1). Measured in `query-13`: on Engine 26, docker-compose
+  1.25.0 needs nothing, and the setting does no harm; 1.29.2 stays "not
+  measured" there, and needs the setting on Engine 28.
 - **[W1]** (the owner) The package is public. The owner changes nothing in
   GitHub's settings beforehand: the packages of the earlier projects ended
   public that way. Step 5 checks an anonymous pull right after the release,

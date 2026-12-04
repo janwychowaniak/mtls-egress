@@ -354,12 +354,18 @@ host without the registry, first load the new version's
 1.29.2 and with the `docker compose` plugin. All three find it, and an
 override file `docker-compose.override.yml` next to it, without `-f`.
 
-| Engine | docker-compose 1.25.0 and 1.29.2 | `docker compose` plugin |
-|---|---|---|
-| 29 | `COMPOSE_API_VERSION=1.44` | nothing needed |
+| Engine | docker-compose 1.25.0 | docker-compose 1.29.2 | `docker compose` plugin |
+|---|---|---|---|
+| 26 | nothing needed | not measured | nothing needed |
+| 29 | `COMPOSE_API_VERSION=1.44` | `COMPOSE_API_VERSION=1.44` | nothing needed |
 
-The setting goes into `.env` or into the environment. Without it, on
-Engine 29:
+docker-compose 1.25.0 speaks API 1.35 with a 2.4 file, so it needs the setting
+only where the engine refuses 1.35, as Engine 29 does; on Engine 26 the setting
+does no harm. docker-compose 1.29.2 speaks the engine's highest API, so it needs
+the setting wherever that is above 1.44, as on Engine 28 and 29. With
+docker-compose 1.x, `COMPOSE_API_VERSION=1.44` is therefore the setting that
+holds on every engine measured. It goes into `.env` or into the environment.
+Without it, on Engine 29:
 
 - docker-compose 1.25.0 asks for API 1.35 with a 2.4 file, and the engine
   refuses it: `client version 1.35 is too old`.
