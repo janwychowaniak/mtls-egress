@@ -115,6 +115,10 @@ jobs:
           docker tag "$IMAGE@$DIGEST" "$IMAGE:$version"
           .github/scripts/archive-image.sh "$IMAGE" "$version" "$IMAGE_ID"
           echo "- archive: \`$(cat "mtls-egress-$version.tar.gz.sha256")\`" >> "$GITHUB_STEP_SUMMARY"
+          # The manifest the archive carries: a containerd image store shows its
+          # digest as the Id after docker load, and it is not the registry's.
+          manifest=$(tar -xzOf "mtls-egress-$version.tar.gz" index.json | grep -o '"digest":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+          echo "- the archive's manifest, the Id on a containerd store after docker load: \`$manifest\`" >> "$GITHUB_STEP_SUMMARY"
 
       # The notes below are read from the tag, which the checkout left lightweight.
       - name: Fetch the tag as pushed

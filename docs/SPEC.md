@@ -763,6 +763,8 @@ The workflow is adapted from the sibling `vt-proxy` at `v0.4.0`: its
      `mtls-egress-<version>.tar.gz`, with its `.sha256`;
    - proves that the archive loads into a store without the image as the same
      image;
+   - records the digest of the manifest the archive carries, which a
+     containerd image store shows after `docker load`;
    - creates the GitHub Release from the annotated tag's message, with both
      files attached, or updates it on a re-run;
    - checks that the release notes equal the tag message.
@@ -781,10 +783,17 @@ The image carries these OCI labels:
 The start line prints the same version as the label.
 
 After `docker load`, a host on the overlay2 image store shows the
-configuration digest as `.Id`. The containerd image store, which is the
-default for fresh installs of Engine 29 and is used on the hosted runners,
-shows the manifest digest. The README says how to tell which store a host
-uses: `docker info` lists `driver-type io.containerd.snapshotter.v1` under
+configuration digest as `.Id`. The containerd image store, the default for
+fresh installs of Engine 29, shows the digest of the manifest the archive
+carries. The archive job saves the image on the runner's store, which is
+overlay2, and there `docker save` writes a manifest of its own over the
+uncompressed layers, so that digest is not the registry's (`query-17`).
+Measured on Engine 29.10.1's containerd store: after `docker load` of the 0.1.0
+file, `.Id` is `sha256:8a670dd5…e336`, the manifest its `index.json` names;
+after a pull, the registry digest. The archive job records the file's
+manifest digest, `CHANGELOG.md` carries it for each version, and the README
+gives the check without Docker and says how to tell which store a host uses:
+`docker info` lists `driver-type io.containerd.snapshotter.v1` under
 `DriverStatus` on the containerd store.
 
 ### 11.3 `CHANGELOG.md`

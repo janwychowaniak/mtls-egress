@@ -394,20 +394,28 @@ docker load -i mtls-egress-0.1.0.tar.gz
 docker image inspect --format '{{.Id}}' ghcr.io/janwychowaniak/mtls-egress:0.1.0
 ```
 
-Compare the last line with [`CHANGELOG.md`](CHANGELOG.md). On Docker's
-`overlay2` image store, the Id is the configuration digest. On the containerd
-image store, the default of fresh installs of Engine 29, it is the registry
-digest. `docker info` tells the two apart: on the containerd store its
+Compare the last line with [`CHANGELOG.md`](CHANGELOG.md), which records
+for each version what each image store shows:
+
+- On Docker's `overlay2` image store, the Id is the configuration digest,
+  after a pull and after the load alike.
+- On the containerd image store, the default of fresh installs of Engine 29,
+  the Id after the load is the digest of the manifest the file carries, which
+  `docker save` wrote and which is not the registry's: the file holds the
+  layers uncompressed. After a pull, the Id there is the registry digest.
+
+`docker info` tells the two stores apart: on the containerd store its
 `DriverStatus` lists `driver-type io.containerd.snapshotter.v1`. Under Podman,
 `podman load -i` loads the same file.
 
-The configuration digest can be checked without Docker as well: the archive's
-`manifest.json` names the configuration blob, and that blob's SHA-256 is the
-digest.
+Both digests can be checked without Docker as well. The archive's
+`manifest.json` names the configuration blob, whose SHA-256 is the
+configuration digest, and its `index.json` names the manifest it carries:
 
 ```bash
 config=$(tar -xzOf mtls-egress-0.1.0.tar.gz manifest.json | grep -o '"Config":"[^"]*"' | cut -d'"' -f4)
-tar -xzOf mtls-egress-0.1.0.tar.gz "$config" | sha256sum   # the digest, without "sha256:"
+tar -xzOf mtls-egress-0.1.0.tar.gz "$config" | sha256sum   # the configuration digest, without "sha256:"
+tar -xzOf mtls-egress-0.1.0.tar.gz index.json | grep -o '"digest":"[^"]*"' | head -n 1   # the file's manifest
 ```
 
 ## Rootless Docker

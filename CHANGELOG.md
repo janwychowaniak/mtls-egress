@@ -16,7 +16,9 @@ A host compares the digest its image store shows after `docker load` of a
 release file. On Docker's `overlay2` image store, `docker image inspect` shows
 the configuration digest as the image's Id, which the archive carries byte for
 byte. On the containerd image store, the default of fresh installs of Engine 29,
-it shows the registry digest. The README says how to tell the two apart.
+it shows the digest of the manifest the archive carries, which is not the
+registry's, so each version records it as well. The README says how to tell the
+two stores apart.
 
 ## 0.1.0 — 2026-12-04
 
@@ -25,7 +27,10 @@ it shows the registry digest. The README says how to tell the two apart.
 Configuration digest
 `sha256:491a0ea083d7a62147c0b1306826829ebab484799478fb44eb61c6bf937cfc09`, which
 is the image's Id on Docker's `overlay2` image store, after a pull and after
-`docker load` of the release file alike. Base
+`docker load` of the release file alike. On the containerd image store the Id is
+the registry digest after a pull, and after `docker load` of the release file
+`sha256:8a670dd5083680feaed412d58c66c2da6d9531bee49b2f323a1970041565e336`, the
+file's own manifest. Base
 `docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`.
 stunnel 5.82, OpenSSL 3.5.10.
 
