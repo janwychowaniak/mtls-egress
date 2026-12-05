@@ -3,9 +3,9 @@ on:
   push:
     tags: ["v*"]
 
-# Adapted from the sibling vt-proxy at v0.4.0. The repository's default for
-# GITHUB_TOKEN is read-only; each job elevates exactly what it needs: publish the
-# package, archive the release. Actions are pinned to a commit SHA.
+# The repository's default for GITHUB_TOKEN is read-only; each job elevates exactly
+# what it needs: publish the package, archive the release. Actions are pinned to a
+# commit SHA.
 permissions:
   contents: read
 
